@@ -159,6 +159,98 @@ func TestCanonicalURLDedupesWhenExternalIDIsMissing(t *testing.T) {
 	}
 }
 
+func TestPreviewDoesNotErasePastedText(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	src := domain.JobSource{
+		Name:    "mail-" + domain.NewID(),
+		Type:    domain.SourceEmail,
+		Enabled: true,
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	externalID := "3988776655"
+	company := "Example"
+	posting := source.DiscoveredPosting{
+		ExternalID:   &externalID,
+		Title:        "Backend Intern",
+		Company:      &company,
+		OriginalURL:  "https://www.linkedin.com/jobs/view/3988776655",
+		CanonicalURL: "https://www.linkedin.com/jobs/view/3988776655",
+		Completeness: domain.CompletenessPreview,
+		Locations:    []domain.Location{{Raw: "Belgrade"}},
+	}
+	if _, err := Apply(ctx, pool, src, source.Snapshot{Postings: []source.DiscoveredPosting{posting}}, time.Now().UTC()); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	stored := requireJob(t, ctx, pool, src.ID, externalID)
+	pasted := "The team builds services in Go."
+	full := stored
+	full.Description = pasted
+	full.Completeness = domain.CompletenessFull
+	hash, err := ContentHash(full)
+	if err != nil {
+		t.Fatalf("ContentHash() error = %v", err)
+	}
+	if err := pool.UpgradeJobText(ctx, stored.ID, pasted, hash); err != nil {
+		t.Fatalf("UpgradeJobText() error = %v", err)
+	}
+	posting.Title = "Backend Intern, Platform"
+	if _, err := Apply(ctx, pool, src, source.Snapshot{Postings: []source.DiscoveredPosting{posting}}, time.Now().UTC()); err != nil {
+		t.Fatalf("second Apply() error = %v", err)
+	}
+	kept := requireJob(t, ctx, pool, src.ID, externalID)
+	if kept.Title != "Backend Intern, Platform" || kept.Description != pasted || kept.Completeness != domain.CompletenessFull {
+		t.Fatalf("job = %+v", kept)
+	}
+	want, err := ContentHash(kept)
+	if err != nil {
+		t.Fatalf("ContentHash() error = %v", err)
+	}
+	if kept.ContentHash != want {
+		t.Fatalf("content hash = %s, want %s", kept.ContentHash, want)
+	}
+}
+
+func TestEmptyCompleteSnapshotLeavesJobsOpen(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	src := domain.JobSource{
+		Name:    "empty-" + domain.NewID(),
+		Type:    domain.SourceGreenhouse,
+		Enabled: true,
+		Config:  domain.SourceConfig{BoardToken: "example"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	externalID := "1"
+	if _, err := Apply(ctx, pool, src, source.Snapshot{
+		Complete: true,
+		Postings: []source.DiscoveredPosting{{
+			ExternalID:   &externalID,
+			Title:        "Backend Intern",
+			OriginalURL:  "https://boards.example/jobs/1",
+			CanonicalURL: "https://boards.example/jobs/1",
+			Completeness: domain.CompletenessFull,
+			Description:  "Build services in Go.",
+		}},
+	}, time.Now().UTC()); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	result, err := Apply(ctx, pool, src, source.Snapshot{Complete: true}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("empty Apply() error = %v", err)
+	}
+	if result.Closed != 0 {
+		t.Fatalf("closed = %d", result.Closed)
+	}
+	if got := requireJob(t, ctx, pool, src.ID, externalID); got.Status != domain.JobOpen {
+		t.Fatalf("status = %s", got.Status)
+	}
+}
+
 func board(jobs ...string) string {
 	return `{"jobs":[` + strings.Join(jobs, ",") + `]}`
 }

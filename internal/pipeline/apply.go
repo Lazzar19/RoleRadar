@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 type Store interface {
 	FindReferenceByExternalID(ctx context.Context, sourceID, externalID string) (domain.SourceReference, error)
 	FindReferenceByCanonicalURL(ctx context.Context, sourceID, canonicalURL string) (domain.SourceReference, error)
+	GetJob(ctx context.Context, id string) (domain.Job, error)
 	InsertJobWithReference(ctx context.Context, job *domain.Job, ref *domain.SourceReference) error
 	UpdateJobSnapshot(ctx context.Context, job domain.Job, ref domain.SourceReference) error
 	CloseMissingJobs(ctx context.Context, sourceID string, seenExternalIDs []string) (int, error)
@@ -52,6 +54,21 @@ func Apply(ctx context.Context, db Store, src domain.JobSource, snapshot source.
 			job.ID = ref.JobID
 			ref.OriginalURL = strings.TrimSpace(posting.OriginalURL)
 			ref.CanonicalURL = job.URL
+			if job.Completeness == domain.CompletenessPreview {
+				stored, err := db.GetJob(ctx, ref.JobID)
+				if err != nil {
+					return result, err
+				}
+				if stored.Completeness == domain.CompletenessFull {
+					job.Description = stored.Description
+					job.Completeness = stored.Completeness
+					hash, err := contentHash(job)
+					if err != nil {
+						return result, err
+					}
+					job.ContentHash = hash
+				}
+			}
 			if err := db.UpdateJobSnapshot(ctx, job, ref); err != nil {
 				return result, err
 			}
@@ -76,7 +93,9 @@ func Apply(ctx context.Context, db Store, src domain.JobSource, snapshot source.
 			return result, err
 		}
 	}
-	if snapshot.Complete && len(result.ItemErrors) == 0 {
+	if snapshot.Complete && len(result.ItemErrors) == 0 && len(snapshot.Postings) == 0 {
+		slog.Info("empty snapshot did not close jobs", "source", src.Name)
+	} else if snapshot.Complete && len(result.ItemErrors) == 0 {
 		closed, err := db.CloseMissingJobs(ctx, src.ID, seen)
 		if err != nil {
 			return result, err
