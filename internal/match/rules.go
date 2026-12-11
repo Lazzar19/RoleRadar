@@ -12,8 +12,9 @@ const (
 	// RulesModel is the cache-key model for a decision that did not call an extractor.
 	RulesModel = "rules"
 	// RulesPrompt is the cache-key prompt version for the default rule scorer.
+	// Bump it when the title phrases change so a stored decision is not reused.
 	// A different weight or threshold uses Rules.Version so the previous row stays.
-	RulesPrompt = "rules-v1"
+	RulesPrompt = "rules-v2"
 )
 
 // Weights are the points each criterion can add. They are configuration.
@@ -40,7 +41,7 @@ func DefaultRules() Rules {
 }
 
 // Version is the evaluation cache key for these weights.
-// The default weights keep rules-v1. Any other weights use a new key, and the old row stays.
+// The default weights keep RulesPrompt. Any other weights use a new key, and the old row stays.
 func (r Rules) Version() string {
 	if r == DefaultRules() {
 		return RulesPrompt
@@ -427,8 +428,15 @@ var softwareRoles = []string{
 	"ios",
 	"android",
 	"platform engineer",
+	"platform engineering",
 	"infrastructure engineer",
+	"infrastructure engineering",
+	"systems engineering",
+	"data engineering",
 	"security engineer",
+	"security engineering",
+	"programer",
+	"softverski inzenjer",
 }
 
 // nonSoftwareRoles are titles outside software engineering.

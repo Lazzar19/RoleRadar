@@ -71,6 +71,28 @@ func TestSerbianSynonymMatchesTheTitle(t *testing.T) {
 	requireNilScores(t, generic)
 }
 
+func TestEngineeringInternTitles(t *testing.T) {
+	profile := studentProfile()
+	rules := DefaultRules()
+	for _, title := range []string{
+		"Infrastructure Engineering Intern",
+		"Platform Engineering Intern",
+		"Systems Engineering Intern",
+		"Programer (praksa)",
+	} {
+		outcome := Decide(domain.Job{Completeness: domain.CompletenessPreview, Title: title}, profile, rules)
+		if !outcome.Notify {
+			t.Fatalf("%s notify = false", title)
+		}
+	}
+	for _, title := range []string{"Sales Engineering Intern", "Internal Tools Manager"} {
+		outcome := Decide(domain.Job{Completeness: domain.CompletenessPreview, Title: title}, profile, rules)
+		if outcome.Notify {
+			t.Fatalf("%s notify = true", title)
+		}
+	}
+}
+
 func TestSoftwareTitlesOutrankAssistantAndSales(t *testing.T) {
 	profile := studentProfile()
 	rules := DefaultRules()

@@ -148,6 +148,44 @@ func TestMatchThresholdComesFromRules(t *testing.T) {
 	}
 }
 
+func TestPreviousRulesVersionDoesNotBlock(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	profile := studentProfile()
+	if err := pool.InsertProfile(ctx, &profile); err != nil {
+		t.Fatalf("InsertProfile() error = %v", err)
+	}
+	job := insertMatchJob(t, ctx, pool, domain.Job{
+		Completeness: domain.CompletenessPreview,
+		Title:        "Infrastructure Engineering Intern",
+		Status:       domain.JobOpen,
+	})
+	previous := domain.JobEvaluation{
+		JobID:          job.ID,
+		ProfileID:      profile.ID,
+		ProfileVersion: profile.Version,
+		ContentHash:    job.ContentHash,
+		PromptVersion:  "rules-v1",
+		Model:          match.RulesModel,
+		Kind:           domain.DecisionPreview,
+		EvaluatedAt:    time.Now().UTC(),
+	}
+	if err := pool.SaveDecision(ctx, &previous, nil); err != nil {
+		t.Fatalf("SaveDecision() error = %v", err)
+	}
+	if err := matchHandler(pool, match.DefaultRules())(ctx, matchTask(job, profile.Version)); err != nil {
+		t.Fatalf("match error = %v", err)
+	}
+	fresh := requireEvaluation(t, ctx, pool, job, profile.Version)
+	if fresh.ID == previous.ID || fresh.PromptVersion != match.RulesPrompt {
+		t.Fatalf("evaluation = %+v, previous %s", fresh, previous.ID)
+	}
+	kept, err := pool.FindEvaluationByKey(ctx, job.ID, profile.Version, job.ContentHash, "rules-v1", match.RulesModel)
+	if err != nil || kept.ID != previous.ID {
+		t.Fatalf("previous evaluation = %+v error = %v", kept, err)
+	}
+}
+
 func matchHandler(pool *store.Pool, rules match.Rules) func(context.Context, domain.Task) error {
 	return Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, nil, Scoring{Rules: rules}, "candidate", slog.New(slog.DiscardHandler))
 }
