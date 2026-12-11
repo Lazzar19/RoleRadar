@@ -6,6 +6,11 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
+// KeepRoleNotification is the same-role rule used before a notification is stored.
+func KeepRoleNotification(locations []domain.Location, existing []store.SameRoleNotification) (bool, []string) {
+	return keepRoleNotification(locations, existing)
+}
+
 // keepRoleNotification reports whether this posting should be sent.
 // A Serbia posting replaces a pending copy outside Serbia.
 // Any other copy is dropped when one notification already exists.

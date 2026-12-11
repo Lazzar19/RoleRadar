@@ -37,6 +37,17 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "explain" {
+		if len(os.Args) != 3 || strings.TrimSpace(os.Args[2]) == "" {
+			logger.Error("explain job", "err", errors.New("usage: explain <job-id>"))
+			os.Exit(1)
+		}
+		if err := explainJob(context.Background(), strings.TrimSpace(os.Args[2])); err != nil {
+			logger.Error("explain job", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("configuration is invalid", "err", err)
@@ -212,16 +223,7 @@ func compareRules(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	current := match.Rules{
-		Weights: match.Weights{
-			Role:       cfg.MatchWeightRole,
-			Skills:     cfg.MatchWeightSkills,
-			Experience: cfg.MatchWeightExperience,
-			Location:   cfg.MatchWeightLocation,
-			Company:    cfg.MatchWeightCompany,
-		},
-		Threshold: cfg.MatchThreshold,
-	}
+	current := configuredRules(cfg)
 	proposed, ok, err := proposedRules(current)
 	if err != nil {
 		return err
@@ -263,6 +265,123 @@ func compareRules(ctx context.Context) error {
 	fmt.Printf("current version %s\n", current.Version())
 	fmt.Printf("proposed version %s\n", proposed.Version())
 	return nil
+}
+
+func configuredRules(cfg config.Config) match.Rules {
+	return match.Rules{
+		Weights: match.Weights{
+			Role:       cfg.MatchWeightRole,
+			Skills:     cfg.MatchWeightSkills,
+			Experience: cfg.MatchWeightExperience,
+			Location:   cfg.MatchWeightLocation,
+			Company:    cfg.MatchWeightCompany,
+		},
+		Threshold: cfg.MatchThreshold,
+	}
+}
+
+// explanation is the decision text for one stored job. It has no posting text.
+type explanation struct {
+	Outcome   match.Outcome
+	SendAfter *time.Time
+	Keep      bool
+	Cancel    []string
+	Same      []store.SameRoleNotification
+}
+
+func explainJob(ctx context.Context, jobID string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	pool, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	job, err := pool.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	profile, err := pool.GetActiveProfile(ctx)
+	if err != nil {
+		return err
+	}
+	recipient := strings.TrimSpace(cfg.NotifyRecipient)
+	if recipient == "" {
+		recipient = "candidate"
+	}
+	same, err := pool.ListSameRoleNotifications(ctx, job.ID, recipient)
+	if err != nil {
+		return err
+	}
+	keep, cancel := pipeline.KeepRoleNotification(job.Locations, same)
+	fmt.Print(explainText(explanation{
+		Outcome:   match.Decide(job, profile, configuredRules(cfg)),
+		SendAfter: pipeline.SendAfter(job.Locations, time.Now()),
+		Keep:      keep,
+		Cancel:    cancel,
+		Same:      same,
+	}))
+	return nil
+}
+
+func explainText(outcome explanation) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "kind %s\n", outcome.Outcome.Kind)
+	fmt.Fprintf(&b, "notify %t\n", outcome.Outcome.Notify)
+	fmt.Fprintf(&b, "overall %s\n", scoreText(outcome.Outcome.Overall))
+	fmt.Fprintf(&b, "role %s\n", scoreText(outcome.Outcome.Role))
+	fmt.Fprintf(&b, "skills %s\n", scoreText(outcome.Outcome.Skills))
+	fmt.Fprintf(&b, "experience %s\n", scoreText(outcome.Outcome.Experience))
+	fmt.Fprintf(&b, "location %s\n", scoreText(outcome.Outcome.Location))
+	fmt.Fprintf(&b, "company %s\n", scoreText(outcome.Outcome.Company))
+	if outcome.SendAfter == nil {
+		b.WriteString("send after now\n")
+	} else {
+		fmt.Fprintf(&b, "send after %s\n", outcome.SendAfter.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&b, "keep %t\n", outcome.Keep)
+	if len(outcome.Cancel) == 0 {
+		b.WriteString("cancel none\n")
+	} else {
+		for _, id := range outcome.Cancel {
+			fmt.Fprintf(&b, "cancel %s\n", id)
+		}
+	}
+	if len(outcome.Same) == 0 {
+		b.WriteString("same none\n")
+	} else {
+		for _, item := range outcome.Same {
+			line := fmt.Sprintf("same %s %s", item.ID, item.Status)
+			if place := placeText(item.Locations); place != "" {
+				line += " " + place
+			}
+			fmt.Fprintf(&b, "%s\n", line)
+		}
+	}
+	return b.String()
+}
+
+func scoreText(value *int) string {
+	if value == nil {
+		return "none"
+	}
+	return strconv.Itoa(*value)
+}
+
+func placeText(locations []domain.Location) string {
+	var parts []string
+	for _, location := range locations {
+		if raw := strings.TrimSpace(location.Raw); raw != "" {
+			parts = append(parts, raw)
+			continue
+		}
+		if location.City != nil && strings.TrimSpace(*location.City) != "" {
+			parts = append(parts, strings.TrimSpace(*location.City))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func proposedRules(current match.Rules) (match.Rules, bool, error) {
