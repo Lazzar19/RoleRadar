@@ -519,6 +519,43 @@ func TestDeliveryPaceSpacesSends(t *testing.T) {
 	}
 }
 
+func TestClosedJobIsNotDelivered(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, _ := testUser(t)
+	job := insertNotifyJob(t, ctx, pool, domain.Job{
+		Completeness: domain.CompletenessPreview,
+		Title:        "Backend Intern",
+		Status:       domain.JobClosed,
+	}, "https://boards.example/jobs/closed")
+	note := domain.Notification{
+		JobID:     job.ID,
+		Recipient: userID,
+		Type:      domain.DecisionPreview,
+		Channel:   domain.ChannelTelegram,
+		Status:    domain.DeliveryPending,
+	}
+	if err := pool.InsertNotification(ctx, &note); err != nil {
+		t.Fatalf("InsertNotification() error = %v", err)
+	}
+	sends, server := telegramServer(t, http.StatusOK)
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("DeliverOnce() error = %v", err)
+	}
+	if len(*sends) != 0 {
+		t.Fatalf("sends = %+v", *sends)
+	}
+	row, err := pool.GetNotification(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() error = %v", err)
+	}
+	if row.Status != domain.DeliveryFailed || row.Error == nil || *row.Error != "job closed before delivery" {
+		t.Fatalf("notification = %+v", row)
+	}
+}
+
 func TestDeliverOnceSendsARowOnce(t *testing.T) {
 	pool := openNotifyPool(t)
 	ctx := context.Background()

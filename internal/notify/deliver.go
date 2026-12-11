@@ -84,6 +84,9 @@ func (b *Bot) deliver(ctx context.Context, notification domain.Notification) err
 	if err != nil {
 		return err
 	}
+	if job.Status == domain.JobClosed {
+		return b.fail(ctx, notification.ID, "job closed before delivery")
+	}
 	sourceName, originalURL, err := b.Store.JobOrigin(ctx, job.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		sourceName = ""
