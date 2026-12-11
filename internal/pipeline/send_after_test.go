@@ -15,6 +15,12 @@ func TestSendAfterKeepsSerbiaImmediate(t *testing.T) {
 	if SendAfter([]domain.Location{{Raw: "Belgrade, Serbia"}}, now) != nil {
 		t.Fatal("a Serbia posting was delayed")
 	}
+	if SendAfter([]domain.Location{{Raw: "Zrenjanin"}}, now) != nil {
+		t.Fatal("Zrenjanin was delayed")
+	}
+	if SendAfter([]domain.Location{{Raw: "Pančevo, Vojvodina"}}, now) != nil {
+		t.Fatal("Pančevo was delayed")
+	}
 	europe := SendAfter([]domain.Location{{Raw: "Berlin, Germany"}}, now)
 	usa := SendAfter([]domain.Location{{Raw: "Remote", Remote: true}}, now)
 	if europe == nil || usa == nil {

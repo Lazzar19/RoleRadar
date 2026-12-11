@@ -193,6 +193,18 @@ func TestFullDescriptionReceivesARuleScore(t *testing.T) {
 	requireInt(t, "overall", outcome.Overall, 80)
 }
 
+func TestLocatedInSerbiaNamesMoreCities(t *testing.T) {
+	if !LocatedInSerbia([]domain.Location{{Raw: "Zrenjanin"}}) {
+		t.Fatal("Zrenjanin was outside Serbia")
+	}
+	if !LocatedInSerbia([]domain.Location{{Raw: "Pančevo, Vojvodina"}}) {
+		t.Fatal("Pančevo was outside Serbia")
+	}
+	if LocatedInSerbia([]domain.Location{{Raw: "Nice, France"}}) {
+		t.Fatal("Nice was inside Serbia")
+	}
+}
+
 func TestSerbiaOutranksRemote(t *testing.T) {
 	profile := studentProfile()
 	rules := DefaultRules()

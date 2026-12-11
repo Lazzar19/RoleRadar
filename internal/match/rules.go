@@ -14,7 +14,7 @@ const (
 	// RulesPrompt is the cache-key prompt version for the default rule scorer.
 	// Bump it when a stored decision would be wrong, so that row is not reused.
 	// A different weight or threshold uses Rules.Version so the previous row stays.
-	RulesPrompt = "rules-v3"
+	RulesPrompt = "rules-v4"
 )
 
 // Weights are the points each criterion can add. They are configuration.
@@ -237,8 +237,14 @@ func prefersSerbia(preferred []domain.Location) bool {
 	return hasPhrase(text, "serbia") || hasPhrase(text, "srbija")
 }
 
+var serbianPlaces = []string{
+	"serbia", "srbija", "belgrade", "beograd", "novi sad", "nis", "kragujevac", "subotica",
+	"zemun", "pancevo", "zrenjanin", "cacak", "sabac", "kraljevo", "smederevo", "leskovac",
+	"valjevo", "uzice", "krusevac", "sombor", "vrsac",
+}
+
 func inSerbia(jobText string) bool {
-	return anyPhrase(jobText, []string{"serbia", "srbija", "belgrade", "beograd", "novi sad", "nis", "kragujevac", "subotica"})
+	return anyPhrase(jobText, serbianPlaces)
 }
 
 // LocatedInSerbia reports whether a posting names Serbia or a city in Serbia.
