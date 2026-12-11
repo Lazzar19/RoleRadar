@@ -12,6 +12,29 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/domain"
 )
 
+// CountNotifications counts one recipient's pending rows, pending rows already due, and failed rows.
+// A pending row with no deliver_after is waiting, not overdue.
+func (p *Pool) CountNotifications(ctx context.Context, recipient string) (int, int, int, error) {
+	recipient = strings.TrimSpace(recipient)
+	if recipient == "" {
+		return 0, 0, 0, nil
+	}
+	var pending, overdue, failed int
+	err := p.pool.QueryRow(ctx, `
+		SELECT
+			count(*) FILTER (WHERE status = 'pending'),
+			count(*) FILTER (WHERE status = 'pending' AND deliver_after <= now()),
+			count(*) FILTER (WHERE status = 'failed')
+		FROM notifications
+		WHERE recipient = $1`,
+		recipient,
+	).Scan(&pending, &overdue, &failed)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("count notifications: %w", err)
+	}
+	return pending, overdue, failed, nil
+}
+
 // ListPendingNotifications returns outbox rows still waiting to be sent to one recipient.
 func (p *Pool) ListPendingNotifications(ctx context.Context, recipient string, types []domain.DecisionKind, limit int) ([]domain.Notification, error) {
 	if strings.TrimSpace(recipient) == "" || len(types) == 0 {

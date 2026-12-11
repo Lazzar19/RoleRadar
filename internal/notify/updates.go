@@ -101,6 +101,8 @@ func (b *Bot) command(ctx context.Context, message Incoming) error {
 		return b.status(ctx)
 	case "/sources":
 		return b.sources(ctx)
+	case "/health":
+		return b.health(ctx)
 	case "/feedback":
 		return b.feedbackCommand(ctx, message, fields[1:])
 	case "/add":
@@ -272,6 +274,18 @@ func (b *Bot) sources(ctx context.Context) error {
 		return err
 	}
 	return b.reply(ctx, sourcesText(sources))
+}
+
+func (b *Bot) health(ctx context.Context) error {
+	sources, err := b.Store.ListSources(ctx)
+	if err != nil {
+		return err
+	}
+	pending, overdue, failed, err := b.Store.CountNotifications(ctx, b.UserID)
+	if err != nil {
+		return err
+	}
+	return b.reply(ctx, healthText(pending, overdue, failed, sources))
 }
 
 func (b *Bot) upgrade(ctx context.Context, replyID int64, text string) error {

@@ -22,6 +22,100 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
+func TestHealthReportsCountsAndSources(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, user := testUser(t)
+	src := domain.JobSource{
+		Name:    "health-" + domain.NewID(),
+		Type:    domain.SourceGreenhouse,
+		Enabled: true,
+		Config:  domain.SourceConfig{BoardToken: "example"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	waiting := insertNotifyJobOnSource(t, ctx, pool, src.ID, domain.Job{Title: "Backend Intern", Status: domain.JobOpen})
+	lost := insertNotifyJobOnSource(t, ctx, pool, src.ID, domain.Job{Title: "Platform Intern", Status: domain.JobOpen})
+	later := time.Now().UTC().Add(24 * time.Hour)
+	if err := pool.InsertNotification(ctx, &domain.Notification{
+		JobID:        waiting.ID,
+		Recipient:    userID,
+		Type:         domain.DecisionPreview,
+		Channel:      domain.ChannelTelegram,
+		Status:       domain.DeliveryPending,
+		DeliverAfter: &later,
+	}); err != nil {
+		t.Fatalf("InsertNotification() error = %v", err)
+	}
+	if err := pool.InsertNotification(ctx, &domain.Notification{
+		JobID:     lost.ID,
+		Recipient: userID,
+		Type:      domain.DecisionPreview,
+		Channel:   domain.ChannelTelegram,
+		Status:    domain.DeliveryFailed,
+	}); err != nil {
+		t.Fatalf("InsertNotification() failed error = %v", err)
+	}
+	sends, server := telegramServer(t, http.StatusOK)
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	if err := bot.handle(ctx, command(user, "/health")); err != nil {
+		t.Fatalf("handle() error = %v", err)
+	}
+	if len(*sends) != 1 {
+		t.Fatalf("sends = %+v", *sends)
+	}
+	if _, ok := (*sends)[0]["parse_mode"]; ok {
+		t.Fatal("parse_mode was set")
+	}
+	text := sentText(t, (*sends)[0])
+	for _, want := range []string{"Pending: 1", "Overdue: 0", "Failed: 1", src.Name + " — greenhouse, enabled"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("reply = %q, missing %q", text, want)
+		}
+	}
+	if err := bot.handle(ctx, command(user+1, "/health")); err != nil {
+		t.Fatalf("stranger handle() error = %v", err)
+	}
+	if len(*sends) != 1 {
+		t.Fatalf("stranger sends = %+v", *sends)
+	}
+}
+
+func insertNotifyJobOnSource(t *testing.T, ctx context.Context, pool *store.Pool, sourceID string, job domain.Job) domain.Job {
+	t.Helper()
+	if job.Kind == "" {
+		job.Kind = domain.KindListing
+	}
+	if job.ApplyMethod == "" {
+		job.ApplyMethod = domain.ApplyURL
+	}
+	if job.URL == "" {
+		job.URL = "https://boards.example/jobs/" + domain.NewID()
+	}
+	if job.DiscoveredAt.IsZero() {
+		job.DiscoveredAt = time.Now().UTC()
+	}
+	if job.ContentHash == "" {
+		job.ContentHash = domain.NewID()
+	}
+	if job.Completeness == "" {
+		job.Completeness = domain.CompletenessPreview
+	}
+	ref := domain.SourceReference{
+		SourceID:     sourceID,
+		ExternalID:   strPtr(domain.NewID()),
+		OriginalURL:  job.URL,
+		CanonicalURL: job.URL,
+		DiscoveredAt: job.DiscoveredAt,
+	}
+	if err := pool.InsertJobWithReference(ctx, &job, &ref); err != nil {
+		t.Fatalf("InsertJobWithReference() error = %v", err)
+	}
+	return job
+}
+
 func TestAddStoresAPreviewAndScoresTheReply(t *testing.T) {
 	pool := openNotifyPool(t)
 	ctx := context.Background()

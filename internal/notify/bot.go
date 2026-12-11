@@ -27,6 +27,7 @@ type Store interface {
 	EnqueueMatch(ctx context.Context, jobID, contentHash string, profileVersion int) error
 	InsertFeedback(ctx context.Context, jobID, profileID, notificationID string, kind domain.FeedbackType) error
 	ListSources(ctx context.Context) ([]domain.JobSource, error)
+	CountNotifications(ctx context.Context, recipient string) (int, int, int, error)
 	NotifyStatus(ctx context.Context) (int, int, error)
 	UpsertSource(ctx context.Context, source *domain.JobSource) error
 	FindReferenceByExternalID(ctx context.Context, sourceID, externalID string) (domain.SourceReference, error)

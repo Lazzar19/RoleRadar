@@ -183,6 +183,10 @@ func statusText(openJobs, pending int, profile *domain.CandidateProfile) string 
 	return fmt.Sprintf("Open jobs: %d\nPending notifications: %d\nProfile: %s", openJobs, pending, name)
 }
 
+func healthText(pending, overdue, failed int, sources []domain.JobSource) string {
+	return fmt.Sprintf("Pending: %d\nOverdue: %d\nFailed: %d\n\n%s", pending, overdue, failed, sourcesText(sources))
+}
+
 func sourcesText(sources []domain.JobSource) string {
 	if len(sources) == 0 {
 		return "No sources are configured."
@@ -227,6 +231,7 @@ const helpText = `RoleRadar watches for internships and sends a preview or a sco
 /profile shows the active profile.
 /status shows the queue.
 /sources lists boards.
+/health shows sources and notification counts.
 /add <url> saves a LinkedIn, HelloWorld, or configured board link and asks for the text.
 Reply to a preview with the posting text to score it.
 Use the buttons on a message to save feedback.`
