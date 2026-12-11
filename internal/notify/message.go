@@ -232,6 +232,7 @@ const helpText = `RoleRadar watches for internships and sends a preview or a sco
 /status shows the queue.
 /sources lists boards.
 /health shows sources and notification counts.
+/retry [hours] puts recent failed notifications back in the queue.
 /add <url> saves a LinkedIn, HelloWorld, or configured board link and asks for the text.
 Reply to a preview with the posting text to score it.
 Use the buttons on a message to save feedback.`

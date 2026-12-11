@@ -116,6 +116,70 @@ func insertNotifyJobOnSource(t *testing.T, ctx context.Context, pool *store.Pool
 	return job
 }
 
+func TestRetryRequeuesAFailedPreview(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, user := testUser(t)
+	src := domain.JobSource{
+		Name:    "retry-" + domain.NewID(),
+		Type:    domain.SourceGreenhouse,
+		Enabled: true,
+		Config:  domain.SourceConfig{BoardToken: "example"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	previewJob := insertNotifyJobOnSource(t, ctx, pool, src.ID, domain.Job{Title: "Backend Intern", Status: domain.JobOpen})
+	duplicateJob := insertNotifyJobOnSource(t, ctx, pool, src.ID, domain.Job{Title: "Platform Intern", Status: domain.JobOpen})
+	later := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	preview := &domain.Notification{
+		JobID:        previewJob.ID,
+		Recipient:    userID,
+		Type:         domain.DecisionPreview,
+		Channel:      domain.ChannelTelegram,
+		Status:       domain.DeliveryFailed,
+		DeliverAfter: &later,
+		Error:        strPtr("chat not found"),
+	}
+	if err := pool.InsertNotification(ctx, preview); err != nil {
+		t.Fatalf("InsertNotification() error = %v", err)
+	}
+	duplicate := &domain.Notification{
+		JobID:     duplicateJob.ID,
+		Recipient: userID,
+		Type:      domain.DecisionPreview,
+		Channel:   domain.ChannelTelegram,
+		Status:    domain.DeliveryFailed,
+		Error:     strPtr("duplicate of a Serbia posting"),
+	}
+	if err := pool.InsertNotification(ctx, duplicate); err != nil {
+		t.Fatalf("InsertNotification() duplicate error = %v", err)
+	}
+	sends, server := telegramServer(t, http.StatusOK)
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	if err := bot.handle(ctx, command(user, "/retry")); err != nil {
+		t.Fatalf("handle() error = %v", err)
+	}
+	if len(*sends) != 1 || !strings.Contains(sentText(t, (*sends)[0]), "Requeued 1.") {
+		t.Fatalf("sends = %+v", *sends)
+	}
+	got, err := pool.GetNotification(ctx, preview.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() error = %v", err)
+	}
+	if got.Status != domain.DeliveryPending || got.Error != nil || got.DeliverAfter == nil || !got.DeliverAfter.Equal(later) {
+		t.Fatalf("requeued = %+v", got)
+	}
+	kept, err := pool.GetNotification(ctx, duplicate.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() duplicate error = %v", err)
+	}
+	if kept.Status != domain.DeliveryFailed || kept.Error == nil || *kept.Error != "duplicate of a Serbia posting" {
+		t.Fatalf("duplicate = %+v", kept)
+	}
+}
+
 func TestAddStoresAPreviewAndScoresTheReply(t *testing.T) {
 	pool := openNotifyPool(t)
 	ctx := context.Background()

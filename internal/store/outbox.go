@@ -35,6 +35,29 @@ func (p *Pool) CountNotifications(ctx context.Context, recipient string) (int, i
 	return pending, overdue, failed, nil
 }
 
+// RequeueFailedNotifications puts recent failed rows back to pending for one recipient.
+// A row cancelled as a duplicate of a Serbia posting stays failed.
+// deliver_after is left as it is.
+func (p *Pool) RequeueFailedNotifications(ctx context.Context, recipient string, since time.Time) (int, error) {
+	recipient = strings.TrimSpace(recipient)
+	if recipient == "" {
+		return 0, nil
+	}
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE notifications
+		SET status = 'pending', error = NULL
+		WHERE recipient = $1
+		  AND status = 'failed'
+		  AND created_at >= $2
+		  AND error NOT LIKE 'duplicate of a Serbia posting%'`,
+		recipient, since.UTC(),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("requeue failed notifications: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // ListPendingNotifications returns outbox rows still waiting to be sent to one recipient.
 func (p *Pool) ListPendingNotifications(ctx context.Context, recipient string, types []domain.DecisionKind, limit int) ([]domain.Notification, error) {
 	if strings.TrimSpace(recipient) == "" || len(types) == 0 {

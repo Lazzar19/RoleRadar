@@ -28,6 +28,7 @@ type Store interface {
 	InsertFeedback(ctx context.Context, jobID, profileID, notificationID string, kind domain.FeedbackType) error
 	ListSources(ctx context.Context) ([]domain.JobSource, error)
 	CountNotifications(ctx context.Context, recipient string) (int, int, int, error)
+	RequeueFailedNotifications(ctx context.Context, recipient string, since time.Time) (int, error)
 	NotifyStatus(ctx context.Context) (int, int, error)
 	UpsertSource(ctx context.Context, source *domain.JobSource) error
 	FindReferenceByExternalID(ctx context.Context, sourceID, externalID string) (domain.SourceReference, error)

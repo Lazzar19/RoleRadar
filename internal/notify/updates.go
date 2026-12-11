@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -103,6 +104,8 @@ func (b *Bot) command(ctx context.Context, message Incoming) error {
 		return b.sources(ctx)
 	case "/health":
 		return b.health(ctx)
+	case "/retry":
+		return b.requeue(ctx, fields[1:])
 	case "/feedback":
 		return b.feedbackCommand(ctx, message, fields[1:])
 	case "/add":
@@ -274,6 +277,26 @@ func (b *Bot) sources(ctx context.Context) error {
 		return err
 	}
 	return b.reply(ctx, sourcesText(sources))
+}
+
+func (b *Bot) requeue(ctx context.Context, args []string) error {
+	if len(args) > 1 {
+		return b.reply(ctx, "Send /retry or /retry and a number of hours from 1 to 168.")
+	}
+	hours := 24
+	if len(args) == 1 {
+		parsed, err := strconv.Atoi(args[0])
+		if err != nil || parsed < 1 || parsed > 168 {
+			return b.reply(ctx, "Send /retry or /retry and a number of hours from 1 to 168.")
+		}
+		hours = parsed
+	}
+	since := time.Now().Add(-time.Duration(hours) * time.Hour)
+	count, err := b.Store.RequeueFailedNotifications(ctx, b.UserID, since)
+	if err != nil {
+		return err
+	}
+	return b.reply(ctx, fmt.Sprintf("Requeued %d.", count))
 }
 
 func (b *Bot) health(ctx context.Context) error {
