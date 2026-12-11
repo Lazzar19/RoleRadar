@@ -260,14 +260,14 @@ func TestWeightsChangeTheScore(t *testing.T) {
 	job := domain.Job{
 		Completeness: domain.CompletenessFull,
 		Title:        "Backend Engineer",
-		Company:      strPtr("Excluded Co"),
+		Locations:    []domain.Location{{Raw: "Berlin, Germany"}},
 		Description:  "Build software with the team.",
 	}
 	profile := studentProfile()
 	light := DefaultRules()
 	heavy := DefaultRules()
 	heavy.Weights.Role = 10
-	heavy.Weights.Company = 30
+	heavy.Weights.Location = 30
 
 	first := Decide(job, profile, light)
 	second := Decide(job, profile, heavy)
