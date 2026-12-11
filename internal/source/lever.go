@@ -84,7 +84,7 @@ func (l Lever) page(ctx context.Context, site string, skip, limit int) ([]json.R
 		return nil, fmt.Errorf("lever: read site: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("lever: site returned %s", resp.Status)
+		return nil, statusError("lever: site", resp)
 	}
 	var batch []json.RawMessage
 	if err := json.Unmarshal(body, &batch); err != nil || batch == nil {

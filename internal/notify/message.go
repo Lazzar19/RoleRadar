@@ -196,9 +196,14 @@ func sourcesText(sources []domain.JobSource) string {
 		lines = append(lines, fmt.Sprintf("%s — %s, %s", source.Name, source.Type, state))
 		if source.LastChecked == nil {
 			lines = append(lines, "last check: never")
-			continue
+		} else {
+			lines = append(lines, "last check: "+source.LastChecked.UTC().Format("2006-01-02 15:04 UTC"))
 		}
-		lines = append(lines, "last check: "+source.LastChecked.UTC().Format("2006-01-02 15:04 UTC"))
+		if source.LastSuccess == nil {
+			lines = append(lines, "last ok: never")
+		} else {
+			lines = append(lines, "last ok: "+source.LastSuccess.UTC().Format("2006-01-02 15:04 UTC"))
+		}
 	}
 	return strings.Join(lines, "\n")
 }

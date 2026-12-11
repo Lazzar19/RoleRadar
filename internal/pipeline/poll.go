@@ -21,6 +21,7 @@ type PollStore interface {
 	StartSourceRun(ctx context.Context, sourceID string, startedAt time.Time) (string, error)
 	FinishSourceRun(ctx context.Context, runID, status string, discovered, processed int, runErr string, finishedAt time.Time) error
 	MarkSourceChecked(ctx context.Context, sourceID string, checkedAt time.Time) error
+	MarkSourceSucceeded(ctx context.Context, sourceID string, at time.Time) error
 	MarkSourceSnapshot(ctx context.Context, sourceID string, at time.Time) error
 	FindRawMessage(ctx context.Context, sourceID, providerMessageID string) (domain.RawMessage, error)
 	InsertRawMessage(ctx context.Context, msg *domain.RawMessage) error

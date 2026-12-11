@@ -131,7 +131,7 @@ func (s SmartRecruiters) get(ctx context.Context, endpoint string) ([]byte, erro
 		return nil, fmt.Errorf("smartrecruiters: read posting: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("smartrecruiters: posting returned %s", resp.Status)
+		return nil, statusError("smartrecruiters: posting", resp)
 	}
 	return body, nil
 }

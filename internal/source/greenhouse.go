@@ -80,7 +80,7 @@ func (g Greenhouse) Fetch(ctx context.Context, token string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("greenhouse: read board: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Snapshot{}, fmt.Errorf("greenhouse: board returned %s", resp.Status)
+		return Snapshot{}, statusError("greenhouse: board", resp)
 	}
 
 	var payload struct {

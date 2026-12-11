@@ -74,6 +74,15 @@ func (p *Pool) MarkSourceChecked(ctx context.Context, sourceID string, checkedAt
 	return rowsOrNotFound("mark source checked", tag, err)
 }
 
+// MarkSourceSucceeded records a poll that reached the source. It does not move the cursor.
+func (p *Pool) MarkSourceSucceeded(ctx context.Context, sourceID string, at time.Time) error {
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE sources SET last_success_at = $2 WHERE id = $1::uuid`,
+		sourceID, at.UTC(),
+	)
+	return rowsOrNotFound("mark source succeeded", tag, err)
+}
+
 // MarkSourceSnapshot records a complete snapshot. The cursor is that timestamp, not an API since value.
 func (p *Pool) MarkSourceSnapshot(ctx context.Context, sourceID string, at time.Time) error {
 	at = at.UTC()

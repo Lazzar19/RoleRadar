@@ -42,6 +42,9 @@ func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logge
 	if err := db.FinishSourceRun(ctx, runID, "succeeded", discovered, stored, note, finished); err != nil {
 		return err
 	}
+	if err := db.MarkSourceSucceeded(ctx, src.ID, finished); err != nil {
+		return err
+	}
 	if err := db.MarkSourceChecked(ctx, src.ID, finished); err != nil {
 		return err
 	}
@@ -73,7 +76,8 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 	sort.Slice(messages, func(i, j int) bool {
 		return lessMessageID(messages[i].ID, messages[j].ID)
 	})
-	var discovered, stored, parseFailures int
+	var discovered, stored, parseFailures, emptyAlerts int
+	var emptyIDs []string
 	for _, msg := range messages {
 		msg.ID = providerMessageID(result.Validity, msg.ID)
 		if strings.TrimSpace(msg.ID) == "" {
@@ -113,6 +117,10 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 		}
 
 		postings, parseErr := source.ParseJobAlert(msg.Raw)
+		if parseErr == nil && len(postings) == 0 {
+			emptyAlerts++
+			emptyIDs = append(emptyIDs, msg.ID)
+		}
 		if parseErr != nil {
 			raw := &domain.RawMessage{
 				SourceID:          src.ID,
@@ -156,6 +164,15 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 	note := ""
 	if parseFailures > 0 {
 		note = fmt.Sprintf("%d messages could not be parsed", parseFailures)
+	}
+	if emptyAlerts > 0 {
+		emptyNote := fmt.Sprintf("%d alerts had no listings", emptyAlerts)
+		if note == "" {
+			note = emptyNote
+		} else {
+			note = note + "; " + emptyNote
+		}
+		logger.Warn("mailbox alert had no listings", "source", src.Name, "messages", emptyIDs)
 	}
 	return discovered, stored, note, nil
 }

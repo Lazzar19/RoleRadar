@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Lazzar19/RoleRadar/internal/domain"
+	"github.com/Lazzar19/RoleRadar/internal/source"
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
@@ -23,6 +24,46 @@ func TestBackoffStaysWithinAQuarterOfTheDelay(t *testing.T) {
 	if capped < limit || capped >= limit+limit/4 {
 		t.Fatalf("backoff(8) = %s, want the shift to stay capped at %s", capped, limit)
 	}
+}
+
+func TestRateLimitRetryUsesTheGivenDelay(t *testing.T) {
+	queue := &delayQueue{}
+	worker := Worker{
+		Queue:       queue,
+		Handler:     func(context.Context, domain.Task) error { return &source.RateLimitError{After: 30 * time.Second} },
+		ID:          "rate-limit",
+		TaskTimeout: time.Second,
+		MaxAttempts: 5,
+		Poll:        time.Second,
+		RetryBase:   time.Second,
+		Logger:      slog.New(slog.DiscardHandler),
+	}
+	before := time.Now()
+	worker.finish(context.Background(), domain.Task{ID: "task-1", Attempts: 0})
+	if queue.at.Before(before.Add(29*time.Second)) || queue.at.After(before.Add(31*time.Second)) {
+		t.Fatalf("available at %s, want about 30s after %s", queue.at, before)
+	}
+}
+
+type delayQueue struct {
+	at time.Time
+}
+
+func (q *delayQueue) ClaimTask(context.Context, string) (domain.Task, error) {
+	return domain.Task{}, store.ErrNotFound
+}
+
+func (q *delayQueue) CompleteTask(context.Context, string, string) error { return nil }
+
+func (q *delayQueue) RetryTask(_ context.Context, _, _ string, availableAt time.Time, _ error) error {
+	q.at = availableAt
+	return nil
+}
+
+func (q *delayQueue) FailTask(context.Context, string, string, error) error { return nil }
+
+func (q *delayQueue) RecoverExpired(context.Context, time.Duration, int) (int, int, error) {
+	return 0, 0, nil
 }
 
 func TestWorkerCompletesAFakeTask(t *testing.T) {

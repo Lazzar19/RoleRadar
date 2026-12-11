@@ -15,6 +15,7 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/domain"
 	"github.com/Lazzar19/RoleRadar/internal/match"
 	"github.com/Lazzar19/RoleRadar/internal/source"
+	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
 func TestLinkedInAlertStoresOneJobPerListing(t *testing.T) {
@@ -296,6 +297,64 @@ func TestLegacyCursorRecordsValidity(t *testing.T) {
 	}
 }
 
+func TestEmptyMailboxRecordsSuccess(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	src := emailSource(t, ctx, pool)
+	box := &replayMailbox{}
+	handle := Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, staticOpener{box}, Scoring{Rules: match.DefaultRules()}, "candidate", slog.New(slog.DiscardHandler))
+	if err := handle(ctx, domain.Task{Type: domain.TaskPoll, SourceID: &src.ID}); err != nil {
+		t.Fatalf("poll error = %v", err)
+	}
+	stored, err := pool.GetSource(ctx, src.ID)
+	if err != nil {
+		t.Fatalf("GetSource() error = %v", err)
+	}
+	if stored.LastSuccess == nil {
+		t.Fatal("last success was not recorded")
+	}
+}
+
+func TestAlertWithNoListingsIsNoted(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	src := emailSource(t, ctx, pool)
+	received := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	box := &replayMailbox{messages: []source.MailMessage{{
+		ID:         "20",
+		ReceivedAt: received,
+		Raw:        []byte(emptyAlert),
+	}}}
+	handle := Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, staticOpener{box}, Scoring{Rules: match.DefaultRules()}, "candidate", slog.New(slog.DiscardHandler))
+	if err := handle(ctx, domain.Task{Type: domain.TaskPoll, SourceID: &src.ID}); err != nil {
+		t.Fatalf("poll error = %v", err)
+	}
+	row, err := pool.FindRawMessage(ctx, src.ID, "20")
+	if err != nil {
+		t.Fatalf("FindRawMessage() error = %v", err)
+	}
+	if row.ParseStatus != source.MessageParsed {
+		t.Fatalf("message = %+v", row)
+	}
+	if !strings.Contains(latestRunNote(t, src.ID), "1 alerts had no listings") {
+		t.Fatalf("run note = %q", latestRunNote(t, src.ID))
+	}
+}
+
+func emailSource(t *testing.T, ctx context.Context, pool *store.Pool) domain.JobSource {
+	t.Helper()
+	src := domain.JobSource{
+		Name:    "linkedin-" + domain.NewID(),
+		Type:    domain.SourceEmail,
+		Enabled: true,
+		Config:  domain.SourceConfig{SecretEnv: "MAILBOX_URL"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	return src
+}
+
 func latestRunNote(t *testing.T, sourceID string) string {
 	t.Helper()
 	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
@@ -349,6 +408,14 @@ func (t *rejectTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	t.calls++
 	return nil, http.ErrNotSupported
 }
+
+const emptyAlert = `From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>
+Subject: alert
+Date: Fri, 13 Nov 2026 09:05:00 +0000
+Content-Type: text/plain; charset=UTF-8
+
+No listings today.
+`
 
 const untitledAlert = `From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>
 Subject: alert

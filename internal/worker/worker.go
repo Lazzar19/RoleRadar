@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lazzar19/RoleRadar/internal/domain"
+	"github.com/Lazzar19/RoleRadar/internal/source"
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
@@ -126,6 +127,10 @@ func (w Worker) finish(ctx context.Context, task domain.Task) {
 		}
 		w.Logger.Warn("task failed", "worker", w.ID, "task_id", task.ID, "type", task.Type, "attempts", task.Attempts+1, "err", err)
 		delay := backoff(task.Attempts+1, w.RetryBase)
+		var limited *source.RateLimitError
+		if errors.As(err, &limited) {
+			delay = limited.After
+		}
 		if retryErr := w.Queue.RetryTask(writeCtx, w.ID, task.ID, time.Now().Add(delay), err); retryErr != nil {
 			w.Logger.Error("retry task", "worker", w.ID, "task_id", task.ID, "err", retryErr)
 		}

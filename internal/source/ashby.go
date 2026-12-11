@@ -57,7 +57,7 @@ func (a Ashby) Fetch(ctx context.Context, board string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("ashby: board is larger than 16MB")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Snapshot{}, fmt.Errorf("ashby: board returned %s", resp.Status)
+		return Snapshot{}, statusError("ashby: board", resp)
 	}
 	var payload struct {
 		Jobs []json.RawMessage `json:"jobs"`

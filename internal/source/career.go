@@ -46,7 +46,7 @@ func (c Career) Fetch(ctx context.Context, feedURL string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("career: read feed: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Snapshot{}, fmt.Errorf("career: feed returned %s", resp.Status)
+		return Snapshot{}, statusError("career: feed", resp)
 	}
 	if kind := resp.Header.Get("Content-Type"); strings.Contains(strings.ToLower(kind), "html") {
 		return Snapshot{}, fmt.Errorf("career: feed is not json")
