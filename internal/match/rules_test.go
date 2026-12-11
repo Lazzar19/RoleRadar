@@ -71,6 +71,47 @@ func TestSerbianSynonymMatchesTheTitle(t *testing.T) {
 	requireNilScores(t, generic)
 }
 
+func TestExcludedRoleKeepsAPassingScore(t *testing.T) {
+	profile := studentProfile()
+	profile.ExcludedRoles = []string{"backend"}
+	company := "Example"
+	job := domain.Job{
+		Completeness: domain.CompletenessFull,
+		Title:        "Backend Intern",
+		Company:      &company,
+		Locations:    []domain.Location{{Raw: "Belgrade, Serbia"}},
+		Description:  "The internship uses Go and Linux.",
+	}
+	outcome := Decide(job, profile, DefaultRules())
+	if outcome.Notify || outcome.Kind != domain.DecisionEvaluated {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	requireScore(t, "overall", outcome.Overall, 70)
+	requireScore(t, "role", outcome.Role, 0)
+	requireScore(t, "skills", outcome.Skills, 30)
+	requireScore(t, "experience", outcome.Experience, 20)
+	requireScore(t, "location", outcome.Location, 10)
+	requireScore(t, "company", outcome.Company, 10)
+
+	facts := domain.Extraction{
+		RoleCategory:     "backend",
+		InternshipShaped: true,
+		RequiredSkills:   []string{"Go", "Linux"},
+		Locations:        []string{"Belgrade, Serbia"},
+	}
+	fromFacts := DecideFacts(job, profile, DefaultRules(), facts)
+	if fromFacts.Notify || fromFacts.Overall == nil || *fromFacts.Overall != 70 || fromFacts.Role == nil || *fromFacts.Role != 0 {
+		t.Fatalf("facts outcome = %+v", fromFacts)
+	}
+}
+
+func requireScore(t *testing.T, name string, got *int, want int) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("%s = %v, want %d", name, got, want)
+	}
+}
+
 func TestEngineeringInternTitles(t *testing.T) {
 	profile := studentProfile()
 	rules := DefaultRules()

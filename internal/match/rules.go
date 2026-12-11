@@ -12,9 +12,9 @@ const (
 	// RulesModel is the cache-key model for a decision that did not call an extractor.
 	RulesModel = "rules"
 	// RulesPrompt is the cache-key prompt version for the default rule scorer.
-	// Bump it when the title phrases change so a stored decision is not reused.
+	// Bump it when a stored decision would be wrong, so that row is not reused.
 	// A different weight or threshold uses Rules.Version so the previous row stays.
-	RulesPrompt = "rules-v2"
+	RulesPrompt = "rules-v3"
 )
 
 // Weights are the points each criterion can add. They are configuration.
@@ -73,7 +73,7 @@ func Decide(job domain.Job, profile domain.CandidateProfile, rules Rules) Outcom
 	location := scoreLocation(job, profile, rules.Weights.Location)
 	company := scoreCompany(job, profile, rules.Weights.Company)
 	overall := overallScore(rules.Weights, role, skills, experience, location, company)
-	notify := overall != nil && *overall >= rules.Threshold
+	notify := overall != nil && *overall >= rules.Threshold && !vetoed(job, profile)
 	return Outcome{
 		Kind:       domain.DecisionEvaluated,
 		Notify:     notify,
@@ -84,6 +84,20 @@ func Decide(job domain.Job, profile domain.CandidateProfile, rules Rules) Outcom
 		Location:   location,
 		Company:    company,
 	}
+}
+
+// vetoed reports an excluded role, a non-software title, or an excluded company.
+// The score is unchanged. The posting is not sent.
+func vetoed(job domain.Job, profile domain.CandidateProfile) bool {
+	return excludedText(job.Title, profile) || excludedCompany(job, profile)
+}
+
+func excludedText(text string, profile domain.CandidateProfile) bool {
+	return anyPhrase(text, profile.ExcludedRoles) || nonSoftwareTitle(text)
+}
+
+func excludedCompany(job domain.Job, profile domain.CandidateProfile) bool {
+	return job.Company != nil && listed(*job.Company, profile.ExcludedCompanies)
 }
 
 func preview(job domain.Job, profile domain.CandidateProfile) Outcome {

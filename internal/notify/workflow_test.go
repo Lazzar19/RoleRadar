@@ -496,7 +496,7 @@ func TestWorkflow(t *testing.T) {
 		t.Fatalf("compare error = %v\n%s", err, output)
 	}
 	text := string(output)
-	if !strings.Contains(text, "labeled ") || !strings.Contains(text, "proposed version rules-v2+30.30.20.10.10.t101") {
+	if !strings.Contains(text, "labeled ") || !strings.Contains(text, "proposed version rules-v3+30.30.20.10.10.t101") {
 		t.Fatalf("compare output = %s", text)
 	}
 	if countEvaluations(t, databaseURL, intern.ID) != evalsBefore {

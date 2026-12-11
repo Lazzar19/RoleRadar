@@ -20,7 +20,7 @@ func DecideFacts(job domain.Job, profile domain.CandidateProfile, rules Rules, f
 	location := scoreLocation(located, profile, rules.Weights.Location)
 	company := scoreCompany(job, profile, rules.Weights.Company)
 	overall := overallScore(rules.Weights, role, skills, experience, location, company)
-	notify := overall != nil && *overall >= rules.Threshold
+	notify := overall != nil && *overall >= rules.Threshold && !vetoedFacts(job, profile, facts)
 	return Outcome{
 		Kind:       domain.DecisionEvaluated,
 		Notify:     notify,
@@ -31,6 +31,17 @@ func DecideFacts(job domain.Job, profile domain.CandidateProfile, rules Rules, f
 		Location:   location,
 		Company:    company,
 	}
+}
+
+func vetoedFacts(job domain.Job, profile domain.CandidateProfile, facts domain.Extraction) bool {
+	text := job.Title
+	if category := strings.TrimSpace(facts.RoleCategory); category != "" {
+		if text != "" {
+			text += "\n"
+		}
+		text += category
+	}
+	return excludedText(text, profile) || excludedCompany(job, profile)
 }
 
 func scoreRoleFacts(facts domain.Extraction, profile domain.CandidateProfile, weight int) *int {
