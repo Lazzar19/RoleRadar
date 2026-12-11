@@ -44,7 +44,7 @@ func (b *Bot) pollOnce(ctx context.Context) (int64, error) {
 	offset := b.offset
 	for _, update := range updates {
 		if err := b.handle(ctx, update); err != nil {
-			return offset, err
+			b.Logger.Error("telegram update", "update_id", update.UpdateID, "err", err)
 		}
 		if update.UpdateID >= offset {
 			offset = update.UpdateID + 1
