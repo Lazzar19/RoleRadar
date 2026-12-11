@@ -48,4 +48,29 @@ func TestMessagesAfterDropsTheCursorAndOlder(t *testing.T) {
 	if len(all) != 2 {
 		t.Fatalf("empty cursor filtered messages: %+v", all)
 	}
+	next := messagesAfter([]MailMessage{{ID: "1:5"}, {ID: "1:6"}}, 5)
+	if len(next) != 1 || next[0].ID != "1:6" {
+		t.Fatalf("messages = %+v", next)
+	}
+}
+
+func TestParseMailCursor(t *testing.T) {
+	empty, err := ParseMailCursor("")
+	if err != nil || empty.Known || empty.UID != 0 || empty.Validity != 0 {
+		t.Fatalf("empty cursor = %+v error = %v", empty, err)
+	}
+	legacy, err := ParseMailCursor("50")
+	if err != nil || legacy.Known || legacy.UID != 50 {
+		t.Fatalf("legacy cursor = %+v error = %v", legacy, err)
+	}
+	current, err := ParseMailCursor("1:50")
+	if err != nil || !current.Known || current.Validity != 1 || current.UID != 50 {
+		t.Fatalf("cursor = %+v error = %v", current, err)
+	}
+	if FormatMailCursor(current.Validity, current.UID) != "1:50" {
+		t.Fatalf("formatted cursor = %s", FormatMailCursor(current.Validity, current.UID))
+	}
+	if _, err := ParseMailCursor("x"); err == nil {
+		t.Fatal("ParseMailCursor(x) error = nil")
+	}
 }

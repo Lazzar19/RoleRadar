@@ -628,8 +628,8 @@ type workflowMailbox struct {
 	messages []source.MailMessage
 }
 
-func (m *workflowMailbox) Fetch(context.Context, string) ([]source.MailMessage, error) {
-	return m.messages, nil
+func (m *workflowMailbox) Fetch(context.Context, string) (source.FetchResult, error) {
+	return source.FetchResult{Messages: m.messages}, nil
 }
 
 type workflowOpener struct {

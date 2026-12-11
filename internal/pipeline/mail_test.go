@@ -201,6 +201,101 @@ func TestUnreadableMessageDoesNotStallTheMailbox(t *testing.T) {
 	}
 }
 
+func TestValidityChangeStoresTheNewGeneration(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	received := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	box := &replayMailbox{
+		validity: 2,
+		messages: []source.MailMessage{{ID: "3", ReceivedAt: received, Raw: []byte(laterAlert)}},
+	}
+	src := domain.JobSource{
+		Name:    "linkedin-" + domain.NewID(),
+		Type:    domain.SourceEmail,
+		Enabled: true,
+		Config:  domain.SourceConfig{SecretEnv: "MAILBOX_URL"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	if err := pool.SetSourceCursor(ctx, src.ID, "1:50", time.Now().UTC()); err != nil {
+		t.Fatalf("SetSourceCursor() error = %v", err)
+	}
+	old := &domain.RawMessage{
+		SourceID:          src.ID,
+		ProviderMessageID: "1:3",
+		ReceivedAt:        received,
+		ParseStatus:       source.MessageParsed,
+		RawBody:           "already stored",
+	}
+	if err := pool.InsertRawMessage(ctx, old); err != nil {
+		t.Fatalf("InsertRawMessage() error = %v", err)
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	handle := Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, staticOpener{box}, Scoring{Rules: match.DefaultRules()}, "candidate", logger)
+	task := domain.Task{Type: domain.TaskPoll, SourceID: &src.ID}
+	if err := handle(ctx, task); err != nil {
+		t.Fatalf("poll error = %v", err)
+	}
+	fresh, err := pool.FindRawMessage(ctx, src.ID, "2:3")
+	if err != nil {
+		t.Fatalf("FindRawMessage(2:3) error = %v", err)
+	}
+	if fresh.ParseStatus != source.MessageParsed {
+		t.Fatalf("new message = %+v", fresh)
+	}
+	previous, err := pool.FindRawMessage(ctx, src.ID, "1:3")
+	if err != nil {
+		t.Fatalf("FindRawMessage(1:3) error = %v", err)
+	}
+	if previous.RawBody != "already stored" || previous.ParseStatus != source.MessageParsed {
+		t.Fatalf("old message = %+v", previous)
+	}
+	stored, err := pool.GetSource(ctx, src.ID)
+	if err != nil {
+		t.Fatalf("GetSource() error = %v", err)
+	}
+	if stored.Cursor != "2:3" {
+		t.Fatalf("cursor = %q, want 2:3", stored.Cursor)
+	}
+	if !strings.Contains(logs.String(), "uid validity changed") || strings.Contains(logs.String(), "Data Intern") {
+		t.Fatalf("log = %s", logs.String())
+	}
+	_ = requireJob(t, ctx, pool, src.ID, "4000000001")
+}
+
+func TestLegacyCursorRecordsValidity(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	box := &replayMailbox{validity: 4}
+	src := domain.JobSource{
+		Name:    "linkedin-" + domain.NewID(),
+		Type:    domain.SourceEmail,
+		Enabled: true,
+		Config:  domain.SourceConfig{SecretEnv: "MAILBOX_URL"},
+		Cursor:  "50",
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	if err := pool.SetSourceCursor(ctx, src.ID, "50", time.Now().UTC()); err != nil {
+		t.Fatalf("SetSourceCursor() error = %v", err)
+	}
+	handle := Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, staticOpener{box}, Scoring{Rules: match.DefaultRules()}, "candidate", slog.New(slog.DiscardHandler))
+	task := domain.Task{Type: domain.TaskPoll, SourceID: &src.ID}
+	if err := handle(ctx, task); err != nil {
+		t.Fatalf("poll error = %v", err)
+	}
+	stored, err := pool.GetSource(ctx, src.ID)
+	if err != nil {
+		t.Fatalf("GetSource() error = %v", err)
+	}
+	if stored.Cursor != "4:50" {
+		t.Fatalf("cursor = %q, want 4:50", stored.Cursor)
+	}
+}
+
 func latestRunNote(t *testing.T, sourceID string) string {
 	t.Helper()
 	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
@@ -226,15 +321,16 @@ func latestRunNote(t *testing.T, sourceID string) string {
 type replayMailbox struct {
 	messages []source.MailMessage
 	after    []string
+	validity uint32
 	err      error
 }
 
-func (m *replayMailbox) Fetch(_ context.Context, afterID string) ([]source.MailMessage, error) {
+func (m *replayMailbox) Fetch(_ context.Context, afterID string) (source.FetchResult, error) {
 	m.after = append(m.after, afterID)
 	if m.err != nil {
-		return nil, m.err
+		return source.FetchResult{}, m.err
 	}
-	return m.messages, nil
+	return source.FetchResult{Validity: m.validity, Messages: m.messages}, nil
 }
 
 type staticOpener struct {

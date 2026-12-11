@@ -53,15 +53,29 @@ func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logge
 // A parser error, or a message that could not be read, is stored and the cursor still advances.
 // A fetch or database error leaves the cursor on the last email that was stored.
 func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box source.Mailbox, logger *slog.Logger) (int, int, string, error) {
-	messages, err := box.Fetch(ctx, src.Cursor)
+	cursor, err := source.ParseMailCursor(src.Cursor)
 	if err != nil {
 		return 0, 0, "", err
 	}
+	result, err := box.Fetch(ctx, src.Cursor)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if cursor.Known && result.Validity != 0 && cursor.Validity != result.Validity {
+		logger.Warn("mailbox uid validity changed", "source", src.Name, "validity", result.Validity)
+	}
+	if len(result.Messages) == 0 && !cursor.Known && cursor.UID > 0 && result.Validity > 0 {
+		if err := db.SetSourceCursor(ctx, src.ID, source.FormatMailCursor(result.Validity, cursor.UID), time.Now().UTC()); err != nil {
+			return 0, 0, "", err
+		}
+	}
+	messages := result.Messages
 	sort.Slice(messages, func(i, j int) bool {
 		return lessMessageID(messages[i].ID, messages[j].ID)
 	})
 	var discovered, stored, parseFailures int
 	for _, msg := range messages {
+		msg.ID = providerMessageID(result.Validity, msg.ID)
 		if strings.TrimSpace(msg.ID) == "" {
 			return discovered, stored, "", fmt.Errorf("mailbox message has no provider id")
 		}
@@ -146,11 +160,34 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 	return discovered, stored, note, nil
 }
 
+func providerMessageID(validity uint32, id string) string {
+	id = strings.TrimSpace(id)
+	if validity == 0 || strings.Contains(id, ":") {
+		return id
+	}
+	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+		return id
+	}
+	return fmt.Sprintf("%d:%s", validity, id)
+}
+
 func lessMessageID(left, right string) bool {
-	a, aErr := strconv.ParseUint(left, 10, 64)
-	b, bErr := strconv.ParseUint(right, 10, 64)
-	if aErr == nil && bErr == nil {
+	a, aOK := messageUID(left)
+	b, bOK := messageUID(right)
+	if aOK && bOK {
 		return a < b
 	}
 	return left < right
+}
+
+func messageUID(id string) (uint64, bool) {
+	id = strings.TrimSpace(id)
+	if _, uid, ok := strings.Cut(id, ":"); ok {
+		id = uid
+	}
+	parsed, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return parsed, true
 }
