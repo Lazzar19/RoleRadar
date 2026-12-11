@@ -32,6 +32,8 @@ func (b *Bot) deliverLoop(ctx context.Context) {
 // DeliverOnce sends due pending notifications for the allowed user.
 // A pause after 429, 401, or 403 sends nothing until that time.
 func (b *Bot) DeliverOnce(ctx context.Context) error {
+	b.deliverMu.Lock()
+	defer b.deliverMu.Unlock()
 	if err := b.prepare(); err != nil {
 		return err
 	}

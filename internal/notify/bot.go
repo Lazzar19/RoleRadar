@@ -56,6 +56,7 @@ type Bot struct {
 	Now         func() time.Time
 
 	mu          sync.Mutex
+	deliverMu   sync.Mutex
 	next        map[string]time.Time
 	tries       map[string]int
 	since       map[string]time.Time

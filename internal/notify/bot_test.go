@@ -519,6 +519,54 @@ func TestDeliveryPaceSpacesSends(t *testing.T) {
 	}
 }
 
+func TestDeliverOnceSendsARowOnce(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, _ := testUser(t)
+	note := pendingPreview(t, ctx, pool, userID, "https://boards.example/jobs/once")
+	var mu sync.Mutex
+	var sends int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		mu.Lock()
+		sends++
+		id := sends
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":` + strconv.Itoa(200+id) + `}}`))
+	}))
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for range 2 {
+		go func() {
+			defer wg.Done()
+			errCh <- bot.DeliverOnce(ctx)
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("DeliverOnce() error = %v", err)
+		}
+	}
+	mu.Lock()
+	got := sends
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("sends = %d", got)
+	}
+	row, err := pool.GetNotification(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() error = %v", err)
+	}
+	if row.Status != domain.DeliverySent {
+		t.Fatalf("notification = %+v", row)
+	}
+}
+
 func pendingPreview(t *testing.T, ctx context.Context, pool *store.Pool, userID, original string) domain.Notification {
 	t.Helper()
 	job := insertNotifyJob(t, ctx, pool, domain.Job{
