@@ -30,3 +30,21 @@ func TestSendAfterKeepsSerbiaImmediate(t *testing.T) {
 		t.Fatalf("next evening = %v", next)
 	}
 }
+
+func TestNextEveningStaysAt20LocalAcrossDST(t *testing.T) {
+	zone, err := time.LoadLocation("Europe/Belgrade")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+	berlin := []domain.Location{{Raw: "Berlin, Germany"}}
+	spring := time.Date(2027, 3, 27, 21, 0, 0, 0, zone)
+	springAt := SendAfter(berlin, spring)
+	if springAt == nil || !springAt.Equal(time.Date(2027, 3, 28, 18, 0, 0, 0, time.UTC)) {
+		t.Fatalf("spring evening = %v", springAt)
+	}
+	autumn := time.Date(2026, 10, 24, 21, 0, 0, 0, zone)
+	autumnAt := SendAfter(berlin, autumn)
+	if autumnAt == nil || !autumnAt.Equal(time.Date(2026, 10, 25, 19, 0, 0, 0, time.UTC)) {
+		t.Fatalf("autumn evening = %v", autumnAt)
+	}
+}
