@@ -13,31 +13,32 @@ import (
 )
 
 const (
-	defaultWorkerCount        = 1
-	defaultTaskTimeout        = 2 * time.Minute
-	defaultTaskMaxAttempts    = 5
-	defaultWorkerPoll         = 2 * time.Second
-	defaultTaskRetryBase      = 5 * time.Second
-	defaultGreenhouseEvery    = time.Hour
-	defaultGreenhouseJitter   = 10 * time.Minute
-	defaultGreenhouseBaseURL  = "https://boards-api.greenhouse.io"
-	defaultMailboxEvery       = 5 * time.Minute
-	defaultMailboxJitter      = time.Minute
-	defaultLeverBaseURL       = "https://api.lever.co"
-	defaultCareerEvery        = 6 * time.Hour
-	defaultCareerJitter       = 30 * time.Minute
-	defaultMatchRole          = 30
-	defaultMatchSkills        = 30
-	defaultMatchExperience    = 20
-	defaultMatchLocation      = 10
-	defaultMatchCompany       = 10
-	defaultMatchThreshold     = 70
-	defaultNotifyRecipient    = "candidate"
-	defaultLLMBase            = "https://api.openai.com/v1"
-	defaultLLMModel           = "gpt-4o-mini"
-	defaultExtractMinChars    = 80
-	defaultExtractMaxChars    = 12000
-	defaultExtractDailyTokens = 200000
+	defaultWorkerCount         = 1
+	defaultTaskTimeout         = 2 * time.Minute
+	defaultTaskMaxAttempts     = 5
+	defaultWorkerPoll          = 2 * time.Second
+	defaultTaskRetryBase       = 5 * time.Second
+	defaultGreenhouseEvery     = time.Hour
+	defaultGreenhouseJitter    = 10 * time.Minute
+	defaultGreenhouseBaseURL   = "https://boards-api.greenhouse.io"
+	defaultMailboxEvery        = 5 * time.Minute
+	defaultMailboxJitter       = time.Minute
+	defaultMailboxBackfillDays = 7
+	defaultLeverBaseURL        = "https://api.lever.co"
+	defaultCareerEvery         = 6 * time.Hour
+	defaultCareerJitter        = 30 * time.Minute
+	defaultMatchRole           = 30
+	defaultMatchSkills         = 30
+	defaultMatchExperience     = 20
+	defaultMatchLocation       = 10
+	defaultMatchCompany        = 10
+	defaultMatchThreshold      = 70
+	defaultNotifyRecipient     = "candidate"
+	defaultLLMBase             = "https://api.openai.com/v1"
+	defaultLLMModel            = "gpt-4o-mini"
+	defaultExtractMinChars     = 80
+	defaultExtractMaxChars     = 12000
+	defaultExtractDailyTokens  = 200000
 )
 
 // Config is the process configuration. Only DatabaseURL is required.
@@ -65,6 +66,7 @@ type Config struct {
 	LeverBaseURL          string
 	MailboxInterval       time.Duration
 	MailboxJitter         time.Duration
+	MailboxBackfillDays   int
 	CareerInterval        time.Duration
 	CareerJitter          time.Duration
 	Sources               []ConfiguredSource
@@ -140,6 +142,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	mailboxJitter, err := envPositiveDuration("MAILBOX_JITTER", defaultMailboxJitter)
+	if err != nil {
+		return Config{}, err
+	}
+	mailboxBackfill, err := envPositiveInt("MAILBOX_BACKFILL_DAYS", defaultMailboxBackfillDays)
 	if err != nil {
 		return Config{}, err
 	}
@@ -251,6 +257,7 @@ func Load() (Config, error) {
 		LeverBaseURL:          leverBase,
 		MailboxInterval:       mailboxEvery,
 		MailboxJitter:         mailboxJitter,
+		MailboxBackfillDays:   mailboxBackfill,
 		CareerInterval:        careerEvery,
 		CareerJitter:          careerJitter,
 		Sources:               sources,

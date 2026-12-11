@@ -3,6 +3,7 @@ package source
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseMailboxURLHidesThePassword(t *testing.T) {
@@ -51,6 +52,18 @@ func TestMessagesAfterDropsTheCursorAndOlder(t *testing.T) {
 	next := messagesAfter([]MailMessage{{ID: "1:5"}, {ID: "1:6"}}, 5)
 	if len(next) != 1 || next[0].ID != "1:6" {
 		t.Fatalf("messages = %+v", next)
+	}
+}
+
+func TestBuildCriteriaUsesSinceOnlyForAnEmptyCursor(t *testing.T) {
+	since := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	fresh := buildCriteria(0, since)
+	if fresh.Uid != nil || !fresh.Since.Equal(since) {
+		t.Fatalf("empty cursor uid=%v since=%s", fresh.Uid, fresh.Since)
+	}
+	stored := buildCriteria(50, since)
+	if stored.Uid == nil || !stored.Since.IsZero() {
+		t.Fatalf("stored cursor uid=%v since=%s", stored.Uid, stored.Since)
 	}
 }
 

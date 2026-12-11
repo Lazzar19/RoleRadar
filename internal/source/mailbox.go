@@ -103,6 +103,25 @@ func ParseMailboxURL(raw string) (MailboxLocation, error) {
 	return location, nil
 }
 
+// buildCriteria searches job-alert senders.
+// An empty cursor uses Since. A stored cursor uses the next UID and ignores Since.
+func buildCriteria(after uint32, since time.Time) *imap.SearchCriteria {
+	criteria := imap.NewSearchCriteria()
+	linkedIn := imap.NewSearchCriteria()
+	linkedIn.Header.Add("From", "jobalerts-noreply@linkedin.com")
+	hello := imap.NewSearchCriteria()
+	hello.Header.Add("From", "noreply@helloworld.rs")
+	criteria.Or = [][2]*imap.SearchCriteria{{linkedIn, hello}}
+	if after > 0 {
+		set := new(imap.SeqSet)
+		set.AddRange(after+1, 0)
+		criteria.Uid = set
+		return criteria
+	}
+	criteria.Since = since
+	return criteria
+}
+
 func hostWithPort(parsed *url.URL, fallback string) string {
 	port := parsed.Port()
 	if port == "" {
@@ -112,10 +131,13 @@ func hostWithPort(parsed *url.URL, fallback string) string {
 }
 
 // EnvMailboxes opens the IMAP mailbox in the environment variable named by the source.
-type EnvMailboxes struct{}
+// BackfillDays limits the first read, when no cursor is stored yet.
+type EnvMailboxes struct {
+	BackfillDays int
+}
 
 // Open reads the env var and connects when Fetch is called.
-func (EnvMailboxes) Open(_ context.Context, secretEnv string) (Mailbox, error) {
+func (m EnvMailboxes) Open(_ context.Context, secretEnv string) (Mailbox, error) {
 	name := strings.TrimSpace(secretEnv)
 	if name == "" {
 		return nil, fmt.Errorf("email source has no secret_env")
@@ -128,12 +150,18 @@ func (EnvMailboxes) Open(_ context.Context, secretEnv string) (Mailbox, error) {
 	if err != nil {
 		return nil, fmt.Errorf("environment variable %s is invalid", name)
 	}
-	return IMAP{Location: location}, nil
+	var since time.Time
+	if m.BackfillDays > 0 {
+		since = time.Now().AddDate(0, 0, -m.BackfillDays)
+	}
+	return IMAP{Location: location, Since: since}, nil
 }
 
 // IMAP reads one mailbox over IMAP. It does not request LinkedIn pages.
+// Since is used only when the cursor is empty.
 type IMAP struct {
 	Location MailboxLocation
+	Since    time.Time
 }
 
 // Fetch returns messages with a UID greater than the cursor, oldest first.
@@ -165,21 +193,16 @@ func (box IMAP) Fetch(ctx context.Context, cursor string) (FetchResult, error) {
 	if parsed.Known && validity != 0 && parsed.Validity != validity {
 		after = 0
 	}
-	criteria := imap.NewSearchCriteria()
-	// Only job-alert senders. The inbox also holds invitations and newsletters.
-	linkedIn := imap.NewSearchCriteria()
-	linkedIn.Header.Add("From", "jobalerts-noreply@linkedin.com")
-	hello := imap.NewSearchCriteria()
-	hello.Header.Add("From", "noreply@helloworld.rs")
-	criteria.Or = [][2]*imap.SearchCriteria{{linkedIn, hello}}
-	if after > 0 {
-		if after == ^uint32(0) {
-			return FetchResult{Validity: validity}, nil
-		}
-		set := new(imap.SeqSet)
-		set.AddRange(after+1, 0)
-		criteria.Uid = set
+	if after == ^uint32(0) {
+		return FetchResult{Validity: validity}, nil
 	}
+	// Since applies only when nothing has been stored. A saved cursor, including
+	// one whose mailbox generation changed, keeps its UID search.
+	since := time.Time{}
+	if parsed.UID == 0 {
+		since = box.Since
+	}
+	criteria := buildCriteria(after, since)
 	uids, err := conn.UidSearch(criteria)
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("imap search: %w", err)

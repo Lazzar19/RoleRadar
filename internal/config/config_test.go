@@ -70,8 +70,8 @@ func TestLoadAllowsMissingFeatureSecrets(t *testing.T) {
 	if cfg.GreenhouseInterval != defaultGreenhouseEvery || cfg.GreenhouseJitter != defaultGreenhouseJitter {
 		t.Fatalf("greenhouse interval = %s jitter = %s", cfg.GreenhouseInterval, cfg.GreenhouseJitter)
 	}
-	if cfg.MailboxInterval != defaultMailboxEvery || cfg.MailboxJitter != defaultMailboxJitter {
-		t.Fatalf("mailbox interval = %s jitter = %s", cfg.MailboxInterval, cfg.MailboxJitter)
+	if cfg.MailboxInterval != defaultMailboxEvery || cfg.MailboxJitter != defaultMailboxJitter || cfg.MailboxBackfillDays != defaultMailboxBackfillDays {
+		t.Fatalf("mailbox interval = %s jitter = %s backfill = %d", cfg.MailboxInterval, cfg.MailboxJitter, cfg.MailboxBackfillDays)
 	}
 	if cfg.LeverBaseURL != defaultLeverBaseURL || cfg.CareerInterval != defaultCareerEvery || cfg.CareerJitter != defaultCareerJitter {
 		t.Fatalf("lever = %s career = %s jitter = %s", cfg.LeverBaseURL, cfg.CareerInterval, cfg.CareerJitter)
