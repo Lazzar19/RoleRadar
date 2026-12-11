@@ -38,3 +38,14 @@ func TestMessageIDsSortNumerically(t *testing.T) {
 		t.Fatal("message id 9 sorted after 10")
 	}
 }
+
+func TestMessagesAfterDropsTheCursorAndOlder(t *testing.T) {
+	got := messagesAfter([]MailMessage{{ID: "5"}, {ID: "6"}, {ID: "7"}}, 6)
+	if len(got) != 1 || got[0].ID != "7" {
+		t.Fatalf("messages = %+v", got)
+	}
+	all := messagesAfter([]MailMessage{{ID: "1"}, {ID: "2"}}, 0)
+	if len(all) != 2 {
+		t.Fatalf("empty cursor filtered messages: %+v", all)
+	}
+}

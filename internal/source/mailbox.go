@@ -20,10 +20,12 @@ import (
 const mailboxFetchLimit = 4 << 20
 
 // MailMessage is one unread mailbox message. ID is the provider message id.
+// Err is set when that message could not be read. The other messages are still returned.
 type MailMessage struct {
 	ID         string
 	ReceivedAt time.Time
 	Raw        []byte
+	Err        string
 }
 
 // Mailbox returns messages whose provider id is after the cursor.
@@ -175,31 +177,31 @@ func (box IMAP) Fetch(ctx context.Context, afterID string) ([]MailMessage, error
 		errCh <- conn.UidFetch(seqset, items, ch)
 	}()
 	var messages []MailMessage
-	var readErr error
 	for msg := range ch {
-		if readErr != nil || msg == nil || msg.Uid == 0 {
-			continue
-		}
-		literal := msg.GetBody(section)
-		if literal == nil {
-			readErr = fmt.Errorf("imap message %d has no body", msg.Uid)
-			continue
-		}
-		raw, err := io.ReadAll(io.LimitReader(literal, mailboxFetchLimit+1))
-		if err != nil {
-			readErr = fmt.Errorf("imap read message")
-			continue
-		}
-		if len(raw) > mailboxFetchLimit {
-			readErr = fmt.Errorf("imap message %d is too large", msg.Uid)
+		if msg == nil || msg.Uid == 0 {
 			continue
 		}
 		received := msg.InternalDate.UTC()
 		if received.IsZero() {
 			received = time.Now().UTC()
 		}
+		id := strconv.FormatUint(uint64(msg.Uid), 10)
+		literal := msg.GetBody(section)
+		if literal == nil {
+			messages = append(messages, MailMessage{ID: id, ReceivedAt: received, Err: "imap message has no body"})
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(literal, mailboxFetchLimit+1))
+		if err != nil {
+			messages = append(messages, MailMessage{ID: id, ReceivedAt: received, Err: "imap read message"})
+			continue
+		}
+		if len(raw) > mailboxFetchLimit {
+			messages = append(messages, MailMessage{ID: id, ReceivedAt: received, Err: "imap message is too large"})
+			continue
+		}
 		messages = append(messages, MailMessage{
-			ID:         strconv.FormatUint(uint64(msg.Uid), 10),
+			ID:         id,
 			ReceivedAt: received,
 			Raw:        raw,
 		})
@@ -207,13 +209,27 @@ func (box IMAP) Fetch(ctx context.Context, afterID string) ([]MailMessage, error
 	if err := <-errCh; err != nil {
 		return nil, fmt.Errorf("imap fetch: %w", err)
 	}
-	if readErr != nil {
-		return nil, readErr
-	}
 	sort.Slice(messages, func(i, j int) bool {
 		return lessMessageID(messages[i].ID, messages[j].ID)
 	})
-	return messages, nil
+	return messagesAfter(messages, after), nil
+}
+
+// messagesAfter drops a UID at or below the cursor. A UID search of n:* can
+// still return the newest older message when nothing newer exists.
+func messagesAfter(messages []MailMessage, after uint32) []MailMessage {
+	if after == 0 {
+		return messages
+	}
+	kept := make([]MailMessage, 0, len(messages))
+	for _, msg := range messages {
+		uid, err := strconv.ParseUint(msg.ID, 10, 64)
+		if err != nil || uid <= uint64(after) {
+			continue
+		}
+		kept = append(kept, msg)
+	}
+	return kept
 }
 
 func (box IMAP) dial() (*client.Client, error) {

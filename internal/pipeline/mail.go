@@ -50,7 +50,7 @@ func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logge
 }
 
 // ingestMailbox stores each new email, then its preview listings.
-// A parser error is stored on that email and the cursor still advances.
+// A parser error, or a message that could not be read, is stored and the cursor still advances.
 // A fetch or database error leaves the cursor on the last email that was stored.
 func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box source.Mailbox, logger *slog.Logger) (int, int, string, error) {
 	messages, err := box.Fetch(ctx, src.Cursor)
@@ -74,11 +74,31 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 			return discovered, stored, "", err
 		}
 
-		postings, parseErr := source.ParseJobAlert(msg.Raw)
 		received := msg.ReceivedAt.UTC()
 		if received.IsZero() {
 			received = time.Now().UTC()
 		}
+		if msg.Err != "" {
+			raw := &domain.RawMessage{
+				SourceID:          src.ID,
+				ProviderMessageID: msg.ID,
+				ReceivedAt:        received,
+				ParseStatus:       source.MessageFailed,
+				ParseError:        msg.Err,
+				RawBody:           "(message body not stored)",
+			}
+			if err := db.InsertRawMessage(ctx, raw); err != nil {
+				return discovered, stored, "", err
+			}
+			if err := db.SetSourceCursor(ctx, src.ID, msg.ID, time.Now().UTC()); err != nil {
+				return discovered, stored, "", err
+			}
+			parseFailures++
+			logger.Info("mailbox message could not be read", "source", src.Name, "message", msg.ID)
+			continue
+		}
+
+		postings, parseErr := source.ParseJobAlert(msg.Raw)
 		if parseErr != nil {
 			raw := &domain.RawMessage{
 				SourceID:          src.ID,

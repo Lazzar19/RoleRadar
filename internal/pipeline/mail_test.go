@@ -3,6 +3,7 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -145,6 +146,81 @@ func TestMailboxFetchErrorLeavesTheCursor(t *testing.T) {
 	if stored.Cursor != "" {
 		t.Fatalf("cursor = %q, want it unchanged", stored.Cursor)
 	}
+}
+
+func TestUnreadableMessageDoesNotStallTheMailbox(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	alert, err := os.ReadFile("../source/testdata/alert.eml")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	received := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	box := &replayMailbox{messages: []source.MailMessage{
+		{ID: "10", ReceivedAt: received, Raw: alert},
+		{ID: "11", ReceivedAt: received.Add(time.Minute), Err: "too large"},
+		{ID: "12", ReceivedAt: received.Add(2 * time.Minute), Raw: []byte(laterAlert)},
+	}}
+	src := domain.JobSource{
+		Name:    "linkedin-" + domain.NewID(),
+		Type:    domain.SourceEmail,
+		Enabled: true,
+		Config:  domain.SourceConfig{SecretEnv: "MAILBOX_URL"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	handle := Handler(pool, source.Greenhouse{}, source.Lever{}, source.Career{}, source.Ashby{}, source.SmartRecruiters{}, staticOpener{box}, Scoring{Rules: match.DefaultRules()}, "candidate", slog.New(slog.DiscardHandler))
+	task := domain.Task{Type: domain.TaskPoll, SourceID: &src.ID}
+	if err := handle(ctx, task); err != nil {
+		t.Fatalf("poll error = %v", err)
+	}
+
+	first := requireJob(t, ctx, pool, src.ID, "3988776655")
+	later := requireJob(t, ctx, pool, src.ID, "4000000001")
+	if first.ID == later.ID {
+		t.Fatal("the messages were stored as one job")
+	}
+	failed, err := pool.FindRawMessage(ctx, src.ID, "11")
+	if err != nil {
+		t.Fatalf("FindRawMessage() error = %v", err)
+	}
+	if failed.ParseStatus != source.MessageFailed || failed.ParseError != "too large" || failed.RawBody != "(message body not stored)" {
+		t.Fatalf("failed message = %+v", failed)
+	}
+	stored, err := pool.GetSource(ctx, src.ID)
+	if err != nil {
+		t.Fatalf("GetSource() error = %v", err)
+	}
+	if stored.Cursor != "12" {
+		t.Fatalf("cursor = %q, want 12", stored.Cursor)
+	}
+	note := latestRunNote(t, src.ID)
+	if !strings.Contains(note, "1 message") {
+		t.Fatalf("run note = %q", note)
+	}
+}
+
+func latestRunNote(t *testing.T, sourceID string) string {
+	t.Helper()
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer db.Close()
+	var status string
+	var note sql.NullString
+	err = db.QueryRow(
+		`SELECT status, error FROM source_runs WHERE source_id = $1::uuid ORDER BY started_at DESC LIMIT 1`,
+		sourceID,
+	).Scan(&status, &note)
+	if err != nil {
+		t.Fatalf("read source run: %v", err)
+	}
+	if status != "succeeded" {
+		t.Fatalf("run status = %s", status)
+	}
+	return note.String
 }
 
 type replayMailbox struct {
