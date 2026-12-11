@@ -107,11 +107,83 @@ func TestMatchTaskStoresTheScoreAndSkipsWeakOrClosedJobs(t *testing.T) {
 	if err := handle(ctx, matchTask(closed, profile.Version)); err != nil {
 		t.Fatalf("closed match error = %v", err)
 	}
-	if _, err := pool.FindEvaluationByKey(ctx, closed.ID, profile.Version, closed.ContentHash, match.RulesPrompt, match.RulesModel); err != nil {
-		t.Fatalf("closed evaluation error = %v", err)
+	if _, err := pool.FindEvaluationByKey(ctx, closed.ID, profile.Version, closed.ContentHash, match.RulesPrompt, match.RulesModel); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("closed evaluation error = %v, want not found", err)
 	}
 	if _, err := pool.FindNotification(ctx, closed.ID, "candidate", domain.DecisionEvaluated); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("closed notification error = %v, want not found", err)
+	}
+}
+
+func TestClosedJobIsScoredAfterItReopens(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	profile := studentProfile()
+	if err := pool.InsertProfile(ctx, &profile); err != nil {
+		t.Fatalf("InsertProfile() error = %v", err)
+	}
+	src := domain.JobSource{
+		Name:    "reopen-" + domain.NewID(),
+		Type:    domain.SourceGreenhouse,
+		Enabled: true,
+		Config:  domain.SourceConfig{BoardToken: "example"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	company := "Example"
+	id := "a1"
+	other := "b2"
+	posting := source.DiscoveredPosting{
+		ExternalID:   &id,
+		Title:        "Backend Intern " + domain.NewID(),
+		Company:      &company,
+		OriginalURL:  "https://boards.example/jobs/a1",
+		CanonicalURL: "https://boards.example/jobs/a1",
+		Completeness: domain.CompletenessFull,
+		Description:  "Build services in Go.",
+		Locations:    []domain.Location{{Raw: "Remote", Remote: true}},
+	}
+	now := time.Now().UTC()
+	if _, err := Apply(ctx, pool, src, source.Snapshot{Complete: true, Postings: []source.DiscoveredPosting{posting}}, now); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if _, err := Apply(ctx, pool, src, source.Snapshot{Complete: true, Postings: []source.DiscoveredPosting{{
+		ExternalID:   &other,
+		Title:        "Platform Intern",
+		OriginalURL:  "https://boards.example/jobs/b2",
+		CanonicalURL: "https://boards.example/jobs/b2",
+		Completeness: domain.CompletenessFull,
+		Description:  "A different posting.",
+	}}}, now); err != nil {
+		t.Fatalf("close Apply() error = %v", err)
+	}
+	closed := requireJob(t, ctx, pool, src.ID, id)
+	if closed.Status != domain.JobClosed {
+		t.Fatalf("status = %s", closed.Status)
+	}
+	handle := matchHandler(pool, match.DefaultRules())
+	if err := handle(ctx, matchTask(closed, profile.Version)); err != nil {
+		t.Fatalf("closed match error = %v", err)
+	}
+	if _, err := pool.FindEvaluationByKey(ctx, closed.ID, profile.Version, closed.ContentHash, match.RulesPrompt, match.RulesModel); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("closed evaluation error = %v, want not found", err)
+	}
+	if _, err := Apply(ctx, pool, src, source.Snapshot{Complete: true, Postings: []source.DiscoveredPosting{posting}}, now); err != nil {
+		t.Fatalf("reopen Apply() error = %v", err)
+	}
+	opened := requireJob(t, ctx, pool, src.ID, id)
+	if opened.Status != domain.JobOpen {
+		t.Fatalf("reopened status = %s", opened.Status)
+	}
+	if err := handle(ctx, matchTask(opened, profile.Version)); err != nil {
+		t.Fatalf("reopened match error = %v", err)
+	}
+	if _, err := pool.FindEvaluationByKey(ctx, opened.ID, profile.Version, opened.ContentHash, match.RulesPrompt, match.RulesModel); err != nil {
+		t.Fatalf("reopened evaluation error = %v", err)
+	}
+	if _, err := pool.FindNotification(ctx, opened.ID, "candidate", domain.DecisionEvaluated); err != nil {
+		t.Fatalf("reopened notification error = %v", err)
 	}
 }
 

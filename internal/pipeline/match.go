@@ -24,6 +24,10 @@ func runMatch(ctx context.Context, db TaskStore, scoring Scoring, recipient stri
 	if err != nil {
 		return err
 	}
+	if job.Status == domain.JobClosed {
+		logger.Info("closed job was not evaluated", "task_id", task.ID, "job_id", job.ID)
+		return nil
+	}
 	if job.ContentHash != *task.ContentHash {
 		logger.Info("match task is stale", "task_id", task.ID, "job_id", job.ID)
 		return nil
