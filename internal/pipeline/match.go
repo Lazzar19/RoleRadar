@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,6 +16,9 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/match"
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
+
+// roleMu keeps two workers from notifying the same role before either row exists.
+var roleMu sync.Mutex
 
 func runMatch(ctx context.Context, db TaskStore, scoring Scoring, recipient string, logger *slog.Logger, task domain.Task) error {
 	if task.JobID == nil || strings.TrimSpace(*task.JobID) == "" || task.ContentHash == nil || strings.TrimSpace(*task.ContentHash) == "" || task.ProfileVersion == nil {
@@ -121,6 +125,8 @@ func runMatch(ctx context.Context, db TaskStore, scoring Scoring, recipient stri
 		EvaluationData:  data,
 		EvaluatedAt:     time.Now().UTC(),
 	}
+	roleMu.Lock()
+	defer roleMu.Unlock()
 	var notification *domain.Notification
 	if outcome.Notify && job.Status != domain.JobClosed {
 		recipient = strings.TrimSpace(recipient)
