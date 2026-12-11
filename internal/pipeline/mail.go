@@ -15,7 +15,7 @@ import (
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
 
-func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logger *slog.Logger, taskID string, src domain.JobSource) error {
+func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logger *slog.Logger, taskID string, src domain.JobSource, rulesVersion string) error {
 	if mail == nil {
 		return fmt.Errorf("source %s has no mailbox", src.Name)
 	}
@@ -31,7 +31,7 @@ func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logge
 		_ = db.MarkSourceChecked(ctx, src.ID, time.Now().UTC())
 		return err
 	}
-	discovered, stored, note, ingestErr := ingestMailbox(ctx, db, src, box, logger)
+	discovered, stored, note, ingestErr := ingestMailbox(ctx, db, src, box, logger, rulesVersion)
 	finished := time.Now().UTC()
 	if ingestErr != nil {
 		logger.Error("source run failed", "run_id", runID, "task_id", taskID, "source", src.Name, "err", ingestErr)
@@ -55,7 +55,7 @@ func runMailbox(ctx context.Context, db PollStore, mail source.MailOpener, logge
 // ingestMailbox stores each new email, then its preview listings.
 // A parser error, or a message that could not be read, is stored and the cursor still advances.
 // A fetch or database error leaves the cursor on the last email that was stored.
-func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box source.Mailbox, logger *slog.Logger) (int, int, string, error) {
+func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box source.Mailbox, logger *slog.Logger, rulesVersion string) (int, int, string, error) {
 	cursor, err := source.ParseMailCursor(src.Cursor)
 	if err != nil {
 		return 0, 0, "", err
@@ -141,7 +141,7 @@ func ingestMailbox(ctx context.Context, db PollStore, src domain.JobSource, box 
 			continue
 		}
 
-		result, err := Apply(ctx, db, src, source.Snapshot{Postings: postings, Complete: false}, time.Now().UTC())
+		result, err := Apply(WithRulesVersion(ctx, rulesVersion), db, src, source.Snapshot{Postings: postings, Complete: false}, time.Now().UTC())
 		if err != nil {
 			return discovered, stored, "", err
 		}

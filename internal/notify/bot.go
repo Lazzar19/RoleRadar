@@ -23,6 +23,7 @@ type Store interface {
 	JobOrigin(ctx context.Context, jobID string) (string, string, error)
 	UpgradeJobText(ctx context.Context, jobID, description, contentHash string) error
 	GetActiveProfile(ctx context.Context) (domain.CandidateProfile, error)
+	FindEvaluationByKey(ctx context.Context, jobID string, profileVersion int, contentHash, promptVersion, model string) (domain.JobEvaluation, error)
 	EnqueueMatch(ctx context.Context, jobID, contentHash string, profileVersion int) error
 	InsertFeedback(ctx context.Context, jobID, profileID, notificationID string, kind domain.FeedbackType) error
 	ListSources(ctx context.Context) ([]domain.JobSource, error)

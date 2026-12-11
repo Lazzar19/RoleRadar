@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Lazzar19/RoleRadar/internal/domain"
+	"github.com/Lazzar19/RoleRadar/internal/match"
 	"github.com/Lazzar19/RoleRadar/internal/source"
 	"github.com/Lazzar19/RoleRadar/internal/store"
 )
@@ -22,6 +23,7 @@ type Store interface {
 	UpdateJobSnapshot(ctx context.Context, job domain.Job, ref domain.SourceReference) error
 	CloseMissingJobs(ctx context.Context, sourceID string, seenExternalIDs []string) (int, error)
 	GetActiveProfile(ctx context.Context) (domain.CandidateProfile, error)
+	FindEvaluationByKey(ctx context.Context, jobID string, profileVersion int, contentHash, promptVersion, model string) (domain.JobEvaluation, error)
 	EnqueueMatch(ctx context.Context, jobID, contentHash string, profileVersion int) error
 }
 
@@ -50,25 +52,25 @@ func Apply(ctx context.Context, db Store, src domain.JobSource, snapshot source.
 		if err != nil {
 			return result, err
 		}
+		unchanged := false
 		if found {
 			job.ID = ref.JobID
 			ref.OriginalURL = strings.TrimSpace(posting.OriginalURL)
 			ref.CanonicalURL = job.URL
-			if job.Completeness == domain.CompletenessPreview {
-				stored, err := db.GetJob(ctx, ref.JobID)
+			stored, err := db.GetJob(ctx, ref.JobID)
+			if err != nil {
+				return result, err
+			}
+			if job.Completeness == domain.CompletenessPreview && stored.Completeness == domain.CompletenessFull {
+				job.Description = stored.Description
+				job.Completeness = stored.Completeness
+				hash, err := contentHash(job)
 				if err != nil {
 					return result, err
 				}
-				if stored.Completeness == domain.CompletenessFull {
-					job.Description = stored.Description
-					job.Completeness = stored.Completeness
-					hash, err := contentHash(job)
-					if err != nil {
-						return result, err
-					}
-					job.ContentHash = hash
-				}
+				job.ContentHash = hash
 			}
+			unchanged = stored.ContentHash == job.ContentHash
 			if err := db.UpdateJobSnapshot(ctx, job, ref); err != nil {
 				return result, err
 			}
@@ -89,7 +91,7 @@ func Apply(ctx context.Context, db Store, src domain.JobSource, snapshot source.
 		if posting.ExternalID != nil && strings.TrimSpace(*posting.ExternalID) != "" {
 			seen = append(seen, strings.TrimSpace(*posting.ExternalID))
 		}
-		if err := enqueue(ctx, db, job); err != nil {
+		if err := enqueue(ctx, db, job, unchanged); err != nil {
 			return result, err
 		}
 	}
@@ -141,13 +143,37 @@ func trimmedExternalID(value *string) *string {
 	return &trimmed
 }
 
-func enqueue(ctx context.Context, db Store, job domain.Job) error {
+type rulesVersionKey struct{}
+
+// WithRulesVersion tells Apply which evaluation cache key the active rules use.
+func WithRulesVersion(ctx context.Context, version string) context.Context {
+	return context.WithValue(ctx, rulesVersionKey{}, strings.TrimSpace(version))
+}
+
+func rulesVersion(ctx context.Context) string {
+	version, _ := ctx.Value(rulesVersionKey{}).(string)
+	if version == "" {
+		return match.DefaultRules().Version()
+	}
+	return version
+}
+
+func enqueue(ctx context.Context, db Store, job domain.Job, unchanged bool) error {
 	profile, err := db.GetActiveProfile(ctx)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if unchanged {
+		_, err := db.FindEvaluationByKey(ctx, job.ID, profile.Version, job.ContentHash, rulesVersion(ctx), match.RulesModel)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 	}
 	if err := db.EnqueueMatch(ctx, job.ID, job.ContentHash, profile.Version); err != nil {
 		return fmt.Errorf("enqueue match: %w", err)

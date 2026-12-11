@@ -59,7 +59,7 @@ func Handler(db TaskStore, boards source.Greenhouse, lever source.Lever, career 
 	return func(ctx context.Context, task domain.Task) error {
 		switch task.Type {
 		case domain.TaskPoll:
-			return runPoll(ctx, db, boards, lever, career, ashby, smart, mail, logger, task)
+			return runPoll(ctx, db, boards, lever, career, ashby, smart, mail, logger, scoring.Rules.Version(), task)
 		case domain.TaskMatch:
 			return runMatch(ctx, db, scoring, recipient, logger, task)
 		default:
@@ -68,7 +68,7 @@ func Handler(db TaskStore, boards source.Greenhouse, lever source.Lever, career 
 	}
 }
 
-func runPoll(ctx context.Context, db PollStore, boards source.Greenhouse, lever source.Lever, career source.Career, ashby source.Ashby, smart source.SmartRecruiters, mail source.MailOpener, logger *slog.Logger, task domain.Task) error {
+func runPoll(ctx context.Context, db PollStore, boards source.Greenhouse, lever source.Lever, career source.Career, ashby source.Ashby, smart source.SmartRecruiters, mail source.MailOpener, logger *slog.Logger, rulesVersion string, task domain.Task) error {
 	if task.SourceID == nil || *task.SourceID == "" {
 		return fmt.Errorf("poll task %s has no source", task.ID)
 	}
@@ -82,33 +82,33 @@ func runPoll(ctx context.Context, db PollStore, boards source.Greenhouse, lever 
 	}
 	switch src.Type {
 	case domain.SourceGreenhouse:
-		return runSnapshot(ctx, db, logger, task.ID, src, func(ctx context.Context) (source.Snapshot, error) {
+		return runSnapshot(ctx, db, logger, task.ID, src, rulesVersion, func(ctx context.Context) (source.Snapshot, error) {
 			return boards.Fetch(ctx, src.Config.BoardToken)
 		})
 	case domain.SourceLever:
-		return runSnapshot(ctx, db, logger, task.ID, src, func(ctx context.Context) (source.Snapshot, error) {
+		return runSnapshot(ctx, db, logger, task.ID, src, rulesVersion, func(ctx context.Context) (source.Snapshot, error) {
 			return lever.Fetch(ctx, src.Config.Site)
 		})
 	case domain.SourceCareer:
-		return runSnapshot(ctx, db, logger, task.ID, src, func(ctx context.Context) (source.Snapshot, error) {
+		return runSnapshot(ctx, db, logger, task.ID, src, rulesVersion, func(ctx context.Context) (source.Snapshot, error) {
 			return career.Fetch(ctx, src.Config.FeedURL)
 		})
 	case domain.SourceAshby:
-		return runSnapshot(ctx, db, logger, task.ID, src, func(ctx context.Context) (source.Snapshot, error) {
+		return runSnapshot(ctx, db, logger, task.ID, src, rulesVersion, func(ctx context.Context) (source.Snapshot, error) {
 			return ashby.Fetch(ctx, src.Config.Site)
 		})
 	case domain.SourceSmartRecruiters:
-		return runSnapshot(ctx, db, logger, task.ID, src, func(ctx context.Context) (source.Snapshot, error) {
+		return runSnapshot(ctx, db, logger, task.ID, src, rulesVersion, func(ctx context.Context) (source.Snapshot, error) {
 			return smart.Fetch(ctx, src.Config.Site)
 		})
 	case domain.SourceEmail:
-		return runMailbox(ctx, db, mail, logger, task.ID, src)
+		return runMailbox(ctx, db, mail, logger, task.ID, src, rulesVersion)
 	default:
 		return fmt.Errorf("source %s type %s is not polled yet", src.Name, src.Type)
 	}
 }
 
-func runSnapshot(ctx context.Context, db PollStore, logger *slog.Logger, taskID string, src domain.JobSource, fetch func(context.Context) (source.Snapshot, error)) error {
+func runSnapshot(ctx context.Context, db PollStore, logger *slog.Logger, taskID string, src domain.JobSource, rulesVersion string, fetch func(context.Context) (source.Snapshot, error)) error {
 	started := time.Now().UTC()
 	runID, err := db.StartSourceRun(ctx, src.ID, started)
 	if err != nil {
@@ -121,7 +121,7 @@ func runSnapshot(ctx context.Context, db PollStore, logger *slog.Logger, taskID 
 		_ = db.MarkSourceChecked(ctx, src.ID, time.Now().UTC())
 		return fetchErr
 	}
-	result, err := Apply(ctx, db, src, snapshot, time.Now().UTC())
+	result, err := Apply(WithRulesVersion(ctx, rulesVersion), db, src, snapshot, time.Now().UTC())
 	finished := time.Now().UTC()
 	if err != nil {
 		logger.Error("source run failed", "run_id", runID, "task_id", taskID, "source", src.Name, "err", err)

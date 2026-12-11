@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -248,6 +250,87 @@ func TestEmptyCompleteSnapshotLeavesJobsOpen(t *testing.T) {
 	}
 	if got := requireJob(t, ctx, pool, src.ID, externalID); got.Status != domain.JobOpen {
 		t.Fatalf("status = %s", got.Status)
+	}
+}
+
+func TestRepeatSnapshotEnqueuesOneMatch(t *testing.T) {
+	pool := openPool(t)
+	ctx := context.Background()
+	profile := domain.CandidateProfile{Name: "candidate-" + domain.NewID(), Version: 3, Active: true}
+	if err := pool.InsertProfile(ctx, &profile); err != nil {
+		t.Fatalf("InsertProfile() error = %v", err)
+	}
+	src := domain.JobSource{
+		Name:    "repeat-" + domain.NewID(),
+		Type:    domain.SourceGreenhouse,
+		Enabled: true,
+		Config:  domain.SourceConfig{BoardToken: "example"},
+	}
+	if err := pool.UpsertSource(ctx, &src); err != nil {
+		t.Fatalf("UpsertSource() error = %v", err)
+	}
+	snapshot := source.Snapshot{
+		Complete: true,
+		Postings: []source.DiscoveredPosting{
+			repeatPosting("1", "Backend Intern"),
+			repeatPosting("2", "Platform Engineering Intern"),
+		},
+	}
+	if _, err := Apply(ctx, pool, src, snapshot, time.Now().UTC()); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	handle := matchHandler(pool, match.DefaultRules())
+	for _, id := range []string{"1", "2"} {
+		job := requireJob(t, ctx, pool, src.ID, id)
+		task, err := pool.FindActiveMatch(ctx, job.ID, job.ContentHash, profile.Version)
+		if err != nil {
+			t.Fatalf("FindActiveMatch(%s) error = %v", id, err)
+		}
+		if err := handle(ctx, task); err != nil {
+			t.Fatalf("match %s error = %v", id, err)
+		}
+		finishMatchTask(t, task.ID)
+	}
+	if _, err := Apply(ctx, pool, src, snapshot, time.Now().UTC()); err != nil {
+		t.Fatalf("second Apply() error = %v", err)
+	}
+	for _, id := range []string{"1", "2"} {
+		job := requireJob(t, ctx, pool, src.ID, id)
+		_, err := pool.FindActiveMatch(ctx, job.ID, job.ContentHash, profile.Version)
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("job %s was enqueued again: %v", id, err)
+		}
+	}
+}
+
+func repeatPosting(id, title string) source.DiscoveredPosting {
+	return source.DiscoveredPosting{
+		ExternalID:   &id,
+		Title:        title,
+		OriginalURL:  "https://boards.example/jobs/" + id,
+		CanonicalURL: "https://boards.example/jobs/" + id,
+		Completeness: domain.CompletenessFull,
+		Description:  "Build services in Go.",
+	}
+}
+
+func finishMatchTask(t *testing.T, taskID string) {
+	t.Helper()
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer db.Close()
+	result, err := db.Exec(`UPDATE processing_jobs SET status = 'completed' WHERE id = $1::uuid AND status = 'pending'`, taskID)
+	if err != nil {
+		t.Fatalf("finish task: %v", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		t.Fatalf("finish task rows: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("finished %d tasks", rows)
 	}
 }
 
