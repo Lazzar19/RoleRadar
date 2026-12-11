@@ -151,21 +151,30 @@ func (c Client) call(ctx context.Context, method string, payload any, timeout ti
 		return &APIError{Status: resp.StatusCode, Temporary: true, Description: err.Error()}
 	}
 	var envelope struct {
-		OK          bool            `json:"ok"`
-		ErrorCode   int             `json:"error_code"`
-		Description string          `json:"description"`
-		Result      json.RawMessage `json:"result"`
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+		Result json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return &APIError{Status: resp.StatusCode, Temporary: resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, Description: "response was not JSON"}
 	}
 	if resp.StatusCode != http.StatusOK || !envelope.OK {
-		return &APIError{
+		apiErr := &APIError{
 			Status:      resp.StatusCode,
 			Code:        envelope.ErrorCode,
 			Description: envelope.Description,
 			Temporary:   resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
 		}
+		if envelope.ErrorCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusTooManyRequests {
+			if envelope.Parameters.RetryAfter > 0 {
+				apiErr.RetryAfter = time.Duration(envelope.Parameters.RetryAfter) * time.Second
+			}
+		}
+		return apiErr
 	}
 	if dest != nil && len(envelope.Result) > 0 && string(envelope.Result) != "null" {
 		if err := json.Unmarshal(envelope.Result, dest); err != nil {
@@ -176,11 +185,13 @@ func (c Client) call(ctx context.Context, method string, payload any, timeout ti
 }
 
 // APIError is a Telegram response. Temporary errors stay pending and are tried again.
+// RetryAfter is set from parameters.retry_after on HTTP 429.
 type APIError struct {
 	Status      int
 	Code        int
 	Description string
 	Temporary   bool
+	RetryAfter  time.Duration
 }
 
 func (e *APIError) Error() string {

@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Lazzar19/RoleRadar/internal/domain"
@@ -28,17 +30,23 @@ func (b *Bot) deliverLoop(ctx context.Context) {
 }
 
 // DeliverOnce sends due pending notifications for the allowed user.
+// A pause after 429, 401, or 403 sends nothing until that time.
 func (b *Bot) DeliverOnce(ctx context.Context) error {
 	if err := b.prepare(); err != nil {
 		return err
+	}
+	if b.paused(b.Now()) {
+		return nil
 	}
 	pending, err := b.Store.ListPendingNotifications(ctx, b.UserID, b.enabledTypes(), 20)
 	if err != nil {
 		return err
 	}
-	now := b.Now()
 	for _, notification := range pending {
-		if !b.due(notification.ID, now) {
+		if b.paused(b.Now()) {
+			return nil
+		}
+		if !b.due(notification.ID, b.Now()) {
 			continue
 		}
 		if err := b.deliver(ctx, notification); err != nil {
@@ -100,7 +108,7 @@ func (b *Bot) deliver(ctx context.Context, notification domain.Notification) err
 	}
 	b.forget(notification.ID)
 	b.Logger.Info("notification sent", "notification_id", notification.ID, "type", notification.Type)
-	return nil
+	return b.pace(ctx)
 }
 
 func (b *Bot) messageText(ctx context.Context, notification domain.Notification, job domain.Job, sourceName, originalURL string) (string, error) {
@@ -146,17 +154,75 @@ func (b *Bot) skip(ctx context.Context, id, reason string) error {
 
 func (b *Bot) afterSendError(ctx context.Context, id string, cause error) error {
 	var apiErr *APIError
-	if errors.As(cause, &apiErr) && apiErr.Temporary {
+	if !errors.As(cause, &apiErr) {
 		return b.retry(ctx, id, cause)
 	}
-	if apiErr != nil {
+	switch apiErr.Status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return b.pauseAuth(ctx, id, cause)
+	case http.StatusBadRequest, http.StatusNotFound:
+		if blocksDelivery(apiErr.Description) {
+			return b.pauseAuth(ctx, id, cause)
+		}
 		return b.fail(ctx, id, cause.Error())
 	}
-	return b.retry(ctx, id, cause)
+	if apiErr.Code == http.StatusTooManyRequests || apiErr.Status == http.StatusTooManyRequests {
+		return b.pauseRate(ctx, id, apiErr)
+	}
+	if apiErr.Temporary {
+		return b.retry(ctx, id, cause)
+	}
+	return b.fail(ctx, id, cause.Error())
+}
+
+func blocksDelivery(description string) bool {
+	text := strings.ToLower(description)
+	return strings.Contains(text, "chat not found") || strings.Contains(text, "bot was blocked")
+}
+
+func (b *Bot) pauseAuth(ctx context.Context, id string, cause error) error {
+	b.mu.Lock()
+	b.pausedUntil = b.Now().Add(10 * time.Minute)
+	b.mu.Unlock()
+	if err := b.Store.MarkNotificationRetry(ctx, id, cause.Error()); err != nil {
+		return err
+	}
+	b.Logger.Warn("notification delivery paused", "notification_id", id, "err", cause)
+	return nil
+}
+
+func (b *Bot) pauseRate(ctx context.Context, id string, apiErr *APIError) error {
+	wait := apiErr.RetryAfter
+	if wait < time.Second {
+		wait = time.Second
+	}
+	now := b.Now()
+	until := now.Add(wait)
+	b.mu.Lock()
+	if _, ok := b.since[id]; !ok {
+		b.since[id] = now
+	}
+	started := b.since[id]
+	b.pausedUntil = until
+	b.next[id] = until
+	b.mu.Unlock()
+	if now.Sub(started) > b.HardLimit {
+		return b.fail(ctx, id, apiErr.Error())
+	}
+	if err := b.Store.MarkNotificationRetry(ctx, id, apiErr.Error()); err != nil {
+		return err
+	}
+	b.Logger.Warn("notification delivery paused", "notification_id", id, "err", apiErr)
+	return nil
 }
 
 func (b *Bot) retry(ctx context.Context, id string, cause error) error {
+	now := b.Now()
 	b.mu.Lock()
+	if _, ok := b.since[id]; !ok {
+		b.since[id] = now
+	}
+	started := b.since[id]
 	b.tries[id]++
 	attempt := b.tries[id]
 	wait := b.RetryBase
@@ -167,9 +233,12 @@ func (b *Bot) retry(ctx context.Context, id string, cause error) error {
 		}
 		wait *= time.Duration(1 << shift)
 	}
-	b.next[id] = b.Now().Add(wait)
+	if wait > 15*time.Minute {
+		wait = 15 * time.Minute
+	}
+	b.next[id] = now.Add(wait)
 	b.mu.Unlock()
-	if attempt >= b.MaxAttempts {
+	if now.Sub(started) > b.HardLimit {
 		return b.fail(ctx, id, cause.Error())
 	}
 	if err := b.Store.MarkNotificationRetry(ctx, id, cause.Error()); err != nil {
@@ -188,9 +257,30 @@ func (b *Bot) fail(ctx context.Context, id, reason string) error {
 	return nil
 }
 
+func (b *Bot) paused(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return now.Before(b.pausedUntil)
+}
+
+func (b *Bot) pace(ctx context.Context) error {
+	if b.Pace <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(b.Pace)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (b *Bot) forget(id string) {
 	b.mu.Lock()
 	delete(b.next, id)
 	delete(b.tries, id)
+	delete(b.since, id)
 	b.mu.Unlock()
 }

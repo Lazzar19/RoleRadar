@@ -50,13 +50,18 @@ type Bot struct {
 	Interval    time.Duration
 	RetryBase   time.Duration
 	MaxAttempts int
+	Pace        time.Duration
+	HardLimit   time.Duration
 	Logger      *slog.Logger
 	Now         func() time.Time
 
-	mu     sync.Mutex
-	next   map[string]time.Time
-	tries  map[string]int
-	offset int64
+	mu          sync.Mutex
+	next        map[string]time.Time
+	tries       map[string]int
+	since       map[string]time.Time
+	pausedUntil time.Time
+	paceReady   bool
+	offset      int64
 }
 
 // Run sends the outbox and reads updates until ctx is cancelled.
@@ -101,12 +106,28 @@ func (b *Bot) prepare() error {
 	if b.MaxAttempts <= 0 {
 		b.MaxAttempts = 5
 	}
+	if !b.paceReady {
+		if b.Pace < 0 {
+			b.Pace = 0
+		} else if b.Pace == 0 {
+			b.Pace = time.Second
+		}
+		b.paceReady = true
+	}
+	if b.HardLimit <= 0 {
+		b.HardLimit = 24 * time.Hour
+	}
 	if b.Now == nil {
 		b.Now = time.Now
 	}
 	if b.next == nil {
 		b.next = map[string]time.Time{}
+	}
+	if b.tries == nil {
 		b.tries = map[string]int{}
+	}
+	if b.since == nil {
+		b.since = map[string]time.Time{}
 	}
 	return nil
 }

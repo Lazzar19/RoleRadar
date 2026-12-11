@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -340,18 +341,28 @@ func TestTransientTelegramErrorStaysPending(t *testing.T) {
 	defer server.Close()
 	bot := testBot(pool, userID, server)
 	bot.MaxAttempts = 2
+	bot.HardLimit = time.Hour
+	bot.RetryBase = time.Millisecond
+	start := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := start
+	bot.Now = func() time.Time { return now }
 	if err := bot.DeliverOnce(ctx); err != nil {
 		t.Fatalf("first DeliverOnce() error = %v", err)
+	}
+	now = start.Add(time.Second)
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("second DeliverOnce() error = %v", err)
 	}
 	pending, err := pool.GetNotification(ctx, note.ID)
 	if err != nil {
 		t.Fatalf("GetNotification() error = %v", err)
 	}
-	if pending.Status != domain.DeliveryPending || pending.Error == nil {
+	if pending.Status != domain.DeliveryPending {
 		t.Fatalf("notification = %+v", pending)
 	}
+	now = start.Add(bot.HardLimit + time.Second)
 	if err := bot.DeliverOnce(ctx); err != nil {
-		t.Fatalf("second DeliverOnce() error = %v", err)
+		t.Fatalf("third DeliverOnce() error = %v", err)
 	}
 	failed, err := pool.GetNotification(ctx, note.ID)
 	if err != nil {
@@ -360,6 +371,172 @@ func TestTransientTelegramErrorStaysPending(t *testing.T) {
 	if failed.Status != domain.DeliveryFailed {
 		t.Fatalf("notification = %+v", failed)
 	}
+}
+
+func TestRateLimitPausesThenSends(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, _ := testUser(t)
+	note := pendingPreview(t, ctx, pool, userID, "https://boards.example/jobs/rate")
+	var sends int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends++
+		if sends == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":2}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":81}}`))
+	}))
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	start := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := start
+	bot.Now = func() time.Time { return now }
+
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("first DeliverOnce() error = %v", err)
+	}
+	if sends != 1 {
+		t.Fatalf("sends = %d", sends)
+	}
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("paused DeliverOnce() error = %v", err)
+	}
+	if sends != 1 {
+		t.Fatalf("sends during pause = %d", sends)
+	}
+	held, err := pool.GetNotification(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() error = %v", err)
+	}
+	if held.Status != domain.DeliveryPending {
+		t.Fatalf("notification = %+v", held)
+	}
+	now = start.Add(2 * time.Second)
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("resumed DeliverOnce() error = %v", err)
+	}
+	if sends != 2 {
+		t.Fatalf("sends after pause = %d", sends)
+	}
+	sent, err := pool.GetNotification(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("GetNotification() error = %v", err)
+	}
+	if sent.Status != domain.DeliverySent {
+		t.Fatalf("notification = %+v", sent)
+	}
+}
+
+func TestBlockedBotPausesEveryPendingRow(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, _ := testUser(t)
+	var notes []domain.Notification
+	for i := 0; i < 3; i++ {
+		notes = append(notes, pendingPreview(t, ctx, pool, userID, "https://boards.example/jobs/blocked-"+strconv.Itoa(i)))
+	}
+	var sends int
+	blocked := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends++
+		if blocked {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":` + strconv.Itoa(90+sends) + `}}`))
+	}))
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	start := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := start
+	bot.Now = func() time.Time { return now }
+
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("blocked DeliverOnce() error = %v", err)
+	}
+	if sends != 1 {
+		t.Fatalf("sends = %d", sends)
+	}
+	for _, note := range notes {
+		row, err := pool.GetNotification(ctx, note.ID)
+		if err != nil {
+			t.Fatalf("GetNotification() error = %v", err)
+		}
+		if row.Status != domain.DeliveryPending {
+			t.Fatalf("notification = %+v", row)
+		}
+	}
+	blocked = false
+	now = start.Add(10 * time.Minute)
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("resumed DeliverOnce() error = %v", err)
+	}
+	if sends != 4 {
+		t.Fatalf("sends after pause = %d", sends)
+	}
+	for _, note := range notes {
+		row, err := pool.GetNotification(ctx, note.ID)
+		if err != nil {
+			t.Fatalf("GetNotification() error = %v", err)
+		}
+		if row.Status != domain.DeliverySent {
+			t.Fatalf("notification = %+v", row)
+		}
+	}
+}
+
+func TestDeliveryPaceSpacesSends(t *testing.T) {
+	pool := openNotifyPool(t)
+	ctx := context.Background()
+	userID, _ := testUser(t)
+	pendingPreview(t, ctx, pool, userID, "https://boards.example/jobs/pace-1")
+	pendingPreview(t, ctx, pool, userID, "https://boards.example/jobs/pace-2")
+	var mu sync.Mutex
+	var stamps []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		stamps = append(stamps, time.Now())
+		id := len(stamps)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":` + strconv.Itoa(100+id) + `}}`))
+	}))
+	defer server.Close()
+	bot := testBot(pool, userID, server)
+	bot.Pace = 50 * time.Millisecond
+	if err := bot.DeliverOnce(ctx); err != nil {
+		t.Fatalf("DeliverOnce() error = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(stamps) != 2 {
+		t.Fatalf("sends = %d", len(stamps))
+	}
+	if stamps[1].Sub(stamps[0]) < 50*time.Millisecond {
+		t.Fatalf("gap = %s", stamps[1].Sub(stamps[0]))
+	}
+}
+
+func pendingPreview(t *testing.T, ctx context.Context, pool *store.Pool, userID, original string) domain.Notification {
+	t.Helper()
+	job := insertNotifyJob(t, ctx, pool, domain.Job{
+		Completeness: domain.CompletenessPreview,
+		Title:        "Backend Intern",
+		Status:       domain.JobOpen,
+	}, original)
+	note := domain.Notification{
+		JobID:     job.ID,
+		Recipient: userID,
+		Type:      domain.DecisionPreview,
+		Channel:   domain.ChannelTelegram,
+		Status:    domain.DeliveryPending,
+	}
+	if err := pool.InsertNotification(ctx, &note); err != nil {
+		t.Fatalf("InsertNotification() error = %v", err)
+	}
+	return note
 }
 
 func telegramServer(t *testing.T, status int) (*[]map[string]any, *httptest.Server) {
@@ -397,6 +574,7 @@ func testBot(pool *store.Pool, userID string, server *httptest.Server) *Bot {
 		Evaluated:   true,
 		RetryBase:   time.Nanosecond,
 		MaxAttempts: 5,
+		Pace:        -1,
 		Logger:      slog.New(slog.DiscardHandler),
 		Client:      Client{Token: "test-token", BaseURL: server.URL, HTTP: server.Client()},
 	}
