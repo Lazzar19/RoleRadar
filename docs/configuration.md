@@ -2,7 +2,7 @@
 
 RoleRadar reads all settings from the environment. `DATABASE_URL` is required. Everything else has defaults in `internal/config/config.go`.
 
-Copy [.env.example](../.env.example) to `.env` for Docker Compose. The app container receives variables from `compose.yaml`, which can forward values from `.env`.
+Copy [.env.example](../.env.example) to `.env` for Docker Compose. The app service loads `.env` with `env_file` (`required: false`). `DATABASE_URL` and `PORT` in `compose.yaml` override `.env`, so the container uses the Compose Postgres host and port `8080`.
 
 ## Summary
 
@@ -48,7 +48,7 @@ Copy [.env.example](../.env.example) to `.env` for Docker Compose. The app conta
 
 `compose.yaml` still uses the database user and database name `scout` for backward compatibility with existing volumes. Changing them requires a new database and restore. See [backup-and-recovery.md](backup-and-recovery.md).
 
-`SOURCES` in the sample `compose.yaml` is an embedded JSON block. Override it in `.env` only if you replace the whole array.
+`SOURCES` in `compose.yaml` is the default board list. An empty `SOURCES` keeps that list. A non-empty `SOURCES` in `.env` replaces the whole array. `TASK_TIMEOUT` falls back to `2m` when it is unset.
 
 ## SOURCES JSON
 
